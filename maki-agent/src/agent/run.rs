@@ -780,6 +780,14 @@ impl<'h> Agent<'h> {
         self.emit_turn_complete(&response)?;
 
         if has_tools {
+            if stop_reason == Some(StopReason::MaxTokens) {
+                warn!(
+                    self.num_turns,
+                    "response truncated (max_tokens) with tool call, re-prompting without dispatching"
+                );
+                self.history.push(response.message);
+                return Ok(TurnOutcome::Continue);
+            }
             let history_len_before = self.history.len();
             self.moved_last_round = self.process_tool_calls(response).await?;
             self.gauge
