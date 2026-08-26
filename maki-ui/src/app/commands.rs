@@ -15,6 +15,9 @@ use super::{
 use crate::components::command::ParsedCommand;
 use crate::components::{Action, ExitRequest, Status};
 
+const SANDBOX_ON_MSG: &str = "Sandbox mode enabled (bash restricted to workdir, no network)";
+const SANDBOX_OFF_MSG: &str = "Sandbox mode disabled";
+
 impl App {
     /// Entry point for `maki.api.run_command`: splits a command line into the
     /// name and args the input bar would hand over, leading slash optional.
@@ -99,6 +102,12 @@ impl App {
             "/yolo" => {
                 let enabled = self.permissions.toggle_yolo();
                 let msg = if enabled { YOLO_ON_MSG } else { YOLO_OFF_MSG };
+                self.flash(msg.into());
+                vec![]
+            }
+            "/sandbox" => {
+                let enabled = maki_lua::sandbox::toggle();
+                let msg = if enabled { SANDBOX_ON_MSG } else { SANDBOX_OFF_MSG };
                 self.flash(msg.into());
                 vec![]
             }
