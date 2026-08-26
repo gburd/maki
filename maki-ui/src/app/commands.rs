@@ -18,6 +18,8 @@ use crate::components::{Action, ExitRequest, Status};
 use maki_config::{PermissionRule, PermissionTarget, RuleOrigin};
 
 const PERMISSION_RULE_GONE_MSG: &str = "Permission rule not found";
+const SANDBOX_ON_MSG: &str = "Sandbox mode enabled (bash restricted to workdir, no network)";
+const SANDBOX_OFF_MSG: &str = "Sandbox mode disabled";
 
 impl App {
     /// Entry point for `maki.api.run_command`: splits a command line into the
@@ -107,6 +109,12 @@ impl App {
                 vec![]
             }
             "/permissions" => self.open_permissions(),
+            "/sandbox" => {
+                let enabled = maki_lua::sandbox::toggle();
+                let msg = if enabled { SANDBOX_ON_MSG } else { SANDBOX_OFF_MSG };
+                self.flash(msg.into());
+                vec![]
+            }
             "/fast" => {
                 match self.set_fast(!self.state.fast_intent()) {
                     Ok(()) => self.flash(
