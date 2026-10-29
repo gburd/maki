@@ -1058,6 +1058,7 @@ pub struct StorageFileConfig {
 #[derive(Default)]
 struct PermissionsFileConfig {
     default: Option<DefaultEffect>,
+    cedar: Option<CedarSettings>,
     tools: HashMap<String, ToolPermissions>,
     mcp_rules: Vec<PermissionRule>,
     mcp_defaults: HashMap<ToolKey, DefaultEffect>,
@@ -1074,6 +1075,7 @@ impl PermissionsFileConfig {
     /// repository cannot set a fallback effect of its own.
     fn restrict_to_deny_scopes(&mut self) {
         self.default = None;
+        self.cedar = None;
         self.mcp_defaults.clear();
         self.mcp_rules.retain(|rule| rule.effect == Effect::Deny);
         for perms in self.tools.values_mut() {
@@ -1097,6 +1099,10 @@ impl<'de> Deserialize<'de> for PermissionsFileConfig {
                 if file.default.is_none() {
                     faults.push(format!("{name} ({NOT_A_DEFAULT})"));
                 }
+                continue;
+            }
+            if k == "cedar" {
+                file.cedar = parse_cedar_settings(v);
                 continue;
             }
             let Some(section) = v.as_table() else {
@@ -1159,6 +1165,36 @@ fn drop_leftovers(table: &mut toml::Table) {
         }
         _ => true,
     });
+}
+
+/// Parse a `[cedar]` table. An unknown `engine` value or a malformed field
+/// leaves the setting off, with a warning, rather than failing the whole file.
+fn parse_cedar_settings(value: &toml::Value) -> Option<CedarSettings> {
+    let t = value.as_table()?;
+    let engine = match t.get("engine").and_then(toml::Value::as_str) {
+        None | Some("builtin") => PolicyEngineKind::Builtin,
+        Some("cedar") => PolicyEngineKind::Cedar,
+        Some(other) => {
+            tracing::warn!(engine = other, "unknown permissions engine, using builtin");
+            PolicyEngineKind::Builtin
+        }
+    };
+    let string = |k: &str| t.get(k).and_then(toml::Value::as_str).map(str::to_string);
+    Some(CedarSettings {
+        engine,
+        policy_file: string("policy_file").map(PathBuf::from),
+        schema_file: string("schema_file").map(PathBuf::from),
+        agent_url: string("agent_url"),
+        agent_per_call: t
+            .get("agent_per_call")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false),
+        sync_interval_secs: t
+            .get("sync_interval_secs")
+            .and_then(toml::Value::as_integer)
+            .filter(|n| *n >= 0)
+            .unwrap_or(0) as u64,
+    })
 }
 
 #[derive(Default)]
@@ -1423,9 +1459,40 @@ pub struct ConfigRuleView {
     pub origin: RuleOrigin,
 }
 
+/// Which engine answers permission checks, and where Cedar policy comes from.
+/// Only a global `permissions.toml` may set this; a project cannot switch the
+/// agent onto Cedar (or off it), the same trust stance that stops a project
+/// widening its own permissions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PolicyEngineKind {
+    #[default]
+    Builtin,
+    Cedar,
+}
+
+/// How the Cedar engine sources its policy set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CedarSettings {
+    pub engine: PolicyEngineKind,
+    /// A local Cedar policy file (`.cedar`); mutually usable with `agent_url`.
+    pub policy_file: Option<PathBuf>,
+    /// A local Cedar schema file (`.cedarschema`).
+    pub schema_file: Option<PathBuf>,
+    /// A remote `cedar-agent` base URL to sync policies from, e.g.
+    /// `http://localhost:8180`.
+    pub agent_url: Option<String>,
+    /// Ask the agent to decide each call (`POST /v1/is_authorized`) instead of
+    /// syncing its policies for local evaluation. Needs `agent_url`.
+    pub agent_per_call: bool,
+    /// How often to re-fetch policies from `agent_url`, in seconds. 0 disables
+    /// periodic refresh (fetch once at startup).
+    pub sync_interval_secs: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PermissionsConfig {
     pub default: DefaultEffect,
+    pub cedar: CedarSettings,
     pub tool_defaults: HashMap<ToolKey, DefaultEffect>,
     pub rules: Vec<PermissionRule>,
     pub yolo: bool,
@@ -2775,6 +2842,9 @@ fn build_permissions(
     push_mcp_rules(&mut rules, &project.mcp_rules);
     PermissionsConfig {
         default,
+        // Cedar is a global-only switch: a project cannot move the agent onto
+        // Cedar or change where policy comes from. Project `[cedar]` is ignored.
+        cedar: global.cedar.unwrap_or_default(),
         tool_defaults,
         rules,
         yolo: false,
