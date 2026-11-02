@@ -4192,6 +4192,7 @@ dependencies = [
  "serde_json",
  "test-case",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
