@@ -1,0 +1,14 @@
+---
+source: src/cli.rs
+expression: command.render_long_help()
+---
+Compile the merged permissions.toml to Cedar policies and schema
+
+Usage: maki permissions export-cedar [OPTIONS]
+
+Options:
+  -o, --out <FILE>
+          Write policies here instead of stdout (schema goes alongside as <stem>.cedarschema)
+
+  -h, --help
+          Print help
