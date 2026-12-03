@@ -35,7 +35,7 @@ struct Resync {
 /// The Cedar decision path wired into the permission manager.
 pub enum CedarBackend {
     /// Policies evaluated in-process (local file and/or synced agent policies).
-    Local(LocalBackend),
+    Local(Box<LocalBackend>),
     /// Every call asks a remote `cedar-agent` to decide.
     PerCall(Arc<AgentClient>),
 }
@@ -44,10 +44,10 @@ impl CedarBackend {
     /// Wrap an already-built engine, for tests that inject a policy set.
     #[cfg(test)]
     pub(crate) fn from_engine(engine: Arc<CedarEngine>) -> Self {
-        Self::Local(LocalBackend {
+        Self::Local(Box::new(LocalBackend {
             engine: RwLock::new(engine),
             resync: None,
-        })
+        }))
     }
 
     /// Build the backend selected by `settings`, or `None` when the builtin
@@ -85,10 +85,10 @@ impl CedarBackend {
             }),
             last: Mutex::new(Instant::now()),
         });
-        Some(Self::Local(LocalBackend {
+        Some(Self::Local(Box::new(LocalBackend {
             engine: RwLock::new(Arc::new(engine)),
             resync,
-        }))
+        })))
     }
 
     /// Decide one `(tool_key, scope)` pair. `PerCall` blocks on the agent,
