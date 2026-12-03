@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
+use std::env;
 use std::fs::File;
 use std::io::Result as IoResult;
-use std::env;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

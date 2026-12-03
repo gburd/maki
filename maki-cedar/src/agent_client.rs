@@ -342,7 +342,9 @@ mod store_compat {
     fn deny_without_reason_is_no_match() {
         // cedar-agent shape: no `matched`, empty reasons.
         let (url, _rx) = stub(r#"{"decision":"Deny","diagnostics":{"reason":[],"errors":[]}}"#);
-        let v = client(&url, None).is_authorized("bash", Some("ls")).unwrap();
+        let v = client(&url, None)
+            .is_authorized("bash", Some("ls"))
+            .unwrap();
         assert_eq!(v, AgentVerdict::NoMatch);
     }
 
@@ -350,7 +352,9 @@ mod store_compat {
     fn deny_with_reason_is_deny() {
         let (url, _rx) =
             stub(r#"{"decision":"Deny","diagnostics":{"reason":["deny-sudo"],"errors":[]}}"#);
-        let v = client(&url, None).is_authorized("bash", Some("sudo ls")).unwrap();
+        let v = client(&url, None)
+            .is_authorized("bash", Some("sudo ls"))
+            .unwrap();
         assert_eq!(v, AgentVerdict::Deny);
     }
 
@@ -358,7 +362,9 @@ mod store_compat {
     fn cedar_store_matched_flag_wins() {
         let (url, _rx) =
             stub(r#"{"decision":"Deny","matched":false,"diagnostics":{"reason":[],"errors":[]}}"#);
-        let v = client(&url, None).is_authorized("bash", Some("ls")).unwrap();
+        let v = client(&url, None)
+            .is_authorized("bash", Some("ls"))
+            .unwrap();
         assert_eq!(v, AgentVerdict::NoMatch);
     }
 }
