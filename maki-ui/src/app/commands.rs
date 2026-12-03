@@ -107,7 +107,11 @@ impl App {
             }
             "/sandbox" => {
                 let enabled = maki_lua::sandbox::toggle();
-                let msg = if enabled { SANDBOX_ON_MSG } else { SANDBOX_OFF_MSG };
+                let msg = if enabled {
+                    SANDBOX_ON_MSG
+                } else {
+                    SANDBOX_OFF_MSG
+                };
                 self.flash(msg.into());
                 vec![]
             }
