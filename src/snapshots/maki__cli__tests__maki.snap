@@ -7,18 +7,19 @@ AI coding agent for the terminal
 Usage: maki [OPTIONS] [PROMPT] [COMMAND]
 
 Commands:
-  auth      Manage API authentication
-  models    List all available models
-  session   Manage sessions
-  index     Run the index tool on a file to see how it looks like
-  mcp       Manage MCP server authentication
-  update    Update maki to the latest version
-  rollback  Rollback to the previous version
-  acp       Run as an ACP (Agent Client Protocol) server over stdio
-  prompt    Show the rendered system prompt or tool definitions
-  migrate   Data migration utilities
-  trust     Manage projects that may load automatic shared project configuration
-  help      Print this message or the help of the given subcommand(s)
+  auth         Manage API authentication
+  models       List all available models
+  session      Manage sessions
+  index        Run the index tool on a file to see how it looks like
+  mcp          Manage MCP server authentication
+  update       Update maki to the latest version
+  rollback     Rollback to the previous version
+  acp          Run as an ACP (Agent Client Protocol) server over stdio
+  prompt       Show the rendered system prompt or tool definitions
+  migrate      Data migration utilities
+  permissions  Inspect and convert the permission configuration
+  trust        Manage projects that may load automatic shared project configuration
+  help         Print this message or the help of the given subcommand(s)
 
 Arguments:
   [PROMPT]
