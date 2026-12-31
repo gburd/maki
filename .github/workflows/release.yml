@@ -47,6 +47,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The fat LTO link of the maki binary can need more memory than the runner has.
+      - name: Add swap
+        run: |
+          sudo fallocate -l 12G /swapfile-lto
+          sudo chmod 600 /swapfile-lto
+          sudo mkswap /swapfile-lto
+          sudo swapon /swapfile-lto
+          free -h
+          df -h /
+
       - name: Build in Alpine container
         env:
           # renovate: datasource=docker depName=alpine
