@@ -186,7 +186,7 @@ manage policy centrally:
 [cedar]
 engine = "cedar"
 agent_url = "http://localhost:8180"
-sync_interval_secs = 300         # re-fetch policies every 5 minutes (0 = once at startup)
+sync_interval_secs = 300         # re-fetch policies every 5 minutes (the default)
 ```
 
 Maki fetches the policy set from the agent and evaluates it in process, so a
@@ -194,10 +194,16 @@ tool call never waits on the network and a brief agent outage does not stall
 Maki. Combine `agent_url` with `policy_file` to merge a local file and the
 remote set.
 
+If the agent is down when Maki starts, you get a warning and the rules in
+`permissions.toml` apply. With a `policy_file` set, that file applies instead.
+Maki tries the agent again every 30 seconds while you work, and its policies
+take over once they load. If the agent goes down later, Maki keeps the last set
+it fetched, so an outage never lifts a `forbid`.
+
 For deployments that want the agent to decide each call, set
 `agent_per_call = true`. Maki then sends `POST /v1/is_authorized` per check. A
-failed request defers to Maki's own rules rather than denying, so a network
-fault never blocks every tool.
+failed request falls back to the rules in `permissions.toml` rather than
+denying, so a network fault never blocks every tool.
 
 ### Migrating from TOML
 

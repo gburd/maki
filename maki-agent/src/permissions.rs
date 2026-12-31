@@ -413,6 +413,7 @@ pub struct PermissionManager {
     /// Present when `permissions.toml` set `engine = "cedar"`. Consulted in
     /// `check_inner` as a decision source in place of config rules.
     cedar: Option<Arc<CedarBackend>>,
+    policy_fault: Option<String>,
 }
 
 impl PermissionManager {
@@ -424,7 +425,8 @@ impl PermissionManager {
     ) -> Self {
         let config_rules = config.rules;
         let builtin_rules = builtin_rules(&cwd);
-        let cedar = CedarBackend::build(&config.cedar, &maki_cedar::project_of(&cwd)).map(Arc::new);
+        let (cedar, policy_fault) =
+            CedarBackend::build(&config.cedar, &maki_cedar::project_of(&cwd));
 
         // Warn if wildcard deny is present — it blocks ALL tools including builtins.
         let has_wildcard_deny = config_rules
@@ -465,8 +467,14 @@ impl PermissionManager {
             plugin_data: maki_storage::paths::sessions_data_dir()
                 .ok()
                 .map(|dir| maki_storage::paths::canonical_key(&dir)),
-            cedar,
+            cedar: cedar.map(Arc::new),
+            policy_fault,
         }
+    }
+
+    /// Why Cedar did not have all its policies at startup, for the user to see.
+    pub fn policy_fault(&self) -> Option<&str> {
+        self.policy_fault.as_deref()
     }
 
     /// Fresh manager for a new session runtime: shares config and builtin
@@ -488,6 +496,7 @@ impl PermissionManager {
             plugin_rules: Arc::clone(&self.plugin_rules),
             plugin_data: self.plugin_data.clone(),
             cedar: self.cedar.clone(),
+            policy_fault: self.policy_fault.clone(),
         }
     }
 
@@ -597,28 +606,30 @@ impl PermissionManager {
             // Cedar, when active, stands in for the config rules: it answers
             // this scope with the same deny-wins semantics, and a non-answer
             // (NoDecision) defers to the builtin/session/plugin rules and the
-            // defaults below, exactly as an absent config rule would.
-            if let Some(cedar) = &self.cedar {
-                match cedar.decide(&tool.to_string(), Some(scope)) {
-                    CedarDecision::Deny(reason) => {
-                        info!(tool = %tool, scope = %scope, "permission denied by cedar");
-                        return PermissionCheck::Denied(reason);
-                    }
-                    CedarDecision::Allow => has_allow |= gate.accepts(Approval::Standing),
-                    CedarDecision::NoDecision => {}
+            // defaults below, exactly as an absent config rule would. While it
+            // has no policies to go by, the config rules count again.
+            let cedar_decision = self
+                .cedar
+                .as_ref()
+                .and_then(|cedar| cedar.decide(&tool.to_string(), Some(scope)));
+            let config_rules = match cedar_decision {
+                Some(CedarDecision::Deny(reason)) => {
+                    info!(tool = %tool, scope = %scope, "permission denied by cedar");
+                    return PermissionCheck::Denied(reason);
                 }
-            }
+                Some(CedarDecision::Allow) => {
+                    has_allow |= gate.accepts(Approval::Standing);
+                    &[]
+                }
+                Some(CedarDecision::NoDecision) => &[],
+                None => self.config_rules.as_slice(),
+            };
 
             for (origin, r) in session
                 .iter()
                 .chain(saved_here.map(|(_, r)| r))
                 .map(|r| (ORIGIN_SESSION, r))
-                .chain(
-                    self.config_rules
-                        .iter()
-                        .filter(|_| self.cedar.is_none())
-                        .map(|r| (ORIGIN_CONFIG, r)),
-                )
+                .chain(config_rules.iter().map(|r| (ORIGIN_CONFIG, r)))
                 .chain(
                     self.builtin_rules
                         .iter()
@@ -3330,7 +3341,7 @@ mod tests {
 
         use super::super::{CedarBackend, PermissionCheck, PermissionManager};
         use super::mgr_with;
-        use maki_config::{PermissionsConfig, ToolKey};
+        use maki_config::{Effect, PermissionRule, PermissionsConfig, ToolKey};
         use std::path::PathBuf;
 
         const ALLOW_GIT: &str = r#"permit(principal, action, resource == Tool::"bash") when { context.scope like "git *" };"#;
@@ -3339,7 +3350,7 @@ mod tests {
 
         fn cedar_mgr(policies: &str) -> PermissionManager {
             let engine = CedarEngine::from_source(policies, None).expect("policies compile");
-            let backend = CedarBackend::from_engine(Arc::new(engine));
+            let backend = CedarBackend::from_engine(Some(Arc::new(engine)));
             mgr_with(PermissionsConfig::default(), PathBuf::from("/tmp")).with_cedar(backend)
         }
 
@@ -3377,6 +3388,25 @@ mod tests {
                 matches!(check, PermissionCheck::NeedsPrompt { .. }),
                 !is_denied
             );
+        }
+
+        #[test_case(None, true ; "count_while_cedar_has_no_policies")]
+        #[test_case(Some(ALLOW_RM), false ; "are_replaced_by_cedar")]
+        fn config_rules(policies: Option<&str>, is_denied: bool) {
+            let engine = policies
+                .map(|text| Arc::new(CedarEngine::from_source(text, None).expect("compiles")));
+            let config = PermissionsConfig {
+                rules: vec![PermissionRule {
+                    tool: ToolKey::native("bash"),
+                    scope: Some("rm *".into()),
+                    effect: Effect::Deny,
+                }],
+                ..PermissionsConfig::default()
+            };
+            let mgr = mgr_with(config, PathBuf::from("/tmp"))
+                .with_cedar(CedarBackend::from_engine(engine));
+            let check = mgr.check(&ToolKey::native("bash"), "rm x", None);
+            assert_eq!(matches!(check, PermissionCheck::Denied(_)), is_denied);
         }
 
         #[test]

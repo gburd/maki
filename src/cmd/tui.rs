@@ -9,6 +9,7 @@ use color_eyre::Result;
 use color_eyre::eyre::Context;
 
 use maki_agent::command::{self, CustomCommand};
+use maki_agent::permissions::PermissionManager;
 use maki_agent::tools::ToolRegistry;
 use maki_config::project::{self, ProjectDecision, TrustAnswer, TrustMode, policy_grant};
 use maki_config::{
@@ -530,6 +531,13 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
             }
         }
 
+        let permissions = Arc::new(PermissionManager::new(
+            stack.config.permissions.clone(),
+            cwd.clone(),
+            trust.project_config.clone(),
+            stack.plugin_host.plugin_rules(),
+        ));
+        let policy_fault = permissions.policy_fault().map(str::to_owned);
         let outcome = maki_ui::run(
             maki_ui::EventLoopParams {
                 // The startup default only (`--model`, then last-used, then
@@ -551,6 +559,7 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
                     .into_iter()
                     .flatten()
                     .chain(stack.config.permissions.faults.iter().cloned())
+                    .chain(policy_fault)
                     .reduce(|shown, next| format!("{shown}\n\n{next}")),
                 pick_session: std::mem::take(&mut pick_session),
                 storage: storage.clone(),
@@ -559,12 +568,7 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
                 session_defaults: stack.config.session_defaults,
                 input_history_size: stack.config.storage.input_history_size,
                 max_log_bytes: stack.config.storage.max_log_bytes,
-                permissions: Arc::new(maki_agent::permissions::PermissionManager::new(
-                    stack.config.permissions.clone(),
-                    cwd.clone(),
-                    trust.project_config.clone(),
-                    stack.plugin_host.plugin_rules(),
-                )),
+                permissions,
                 timeouts: stack.timeouts(),
                 exit_on_done: cli.exit_on_done,
                 background_wait: cli.background_wait(),

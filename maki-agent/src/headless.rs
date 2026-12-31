@@ -733,6 +733,9 @@ pub async fn spawn_interactive(params: InteractiveParams) -> (InteractiveHandle,
         params.project_config,
         Arc::clone(&params.plugin_rules),
     ));
+    if let Some(fault) = permissions.policy_fault() {
+        eprintln!("warning: {fault}");
+    }
 
     let answer_rx = Arc::new(Mutex::new(answer_rx));
 

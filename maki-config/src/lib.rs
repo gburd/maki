@@ -1498,8 +1498,8 @@ pub struct CedarSettings {
     /// Ask the agent to decide each call (`POST /v1/is_authorized`) instead of
     /// syncing its policies for local evaluation. Needs `agent_url`.
     pub agent_per_call: bool,
-    /// How often to re-fetch policies from `agent_url`, in seconds. 0 disables
-    /// periodic refresh (fetch once at startup).
+    /// How often to re-fetch policies from `agent_url`, in seconds. 0 means
+    /// every 5 minutes.
     pub sync_interval_secs: u64,
     /// A file holding a token sent as `Authorization: Bearer <token>` to
     /// `agent_url`, for a store that gates reads.
