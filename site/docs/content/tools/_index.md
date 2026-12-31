@@ -210,7 +210,7 @@ Launch an autonomous subagent to perform tasks independently. Best combined with
 |-----------|------|----------|-------------|
 | `description` | string | yes | Short description (3-5 words). Ignored on resume. |
 | `prompt` | string | yes | Detailed task prompt for the agent, or new instructions on resume. |
-| `resume` | string | no | Failed, interrupted or lost task id. Reuses the original input and tool results. |
+| `resume` | string | no | Id of an earlier task to continue: finished, failed, interrupted or lost. Reuses the original input and tool results. |
 | `subagent_type` | string | no | Subagent type: "research" (read-only, default) or "general" (can modify files) |
 | `thinking` | any | no | Thinking: off\|adaptive\|minimal\|low\|medium\|high\|xhigh\|max\|int budget. Omit to inherit parent; capped at parent. |
 | `output_schema` | object | no | JSON Schema (object) the subagent's final result must match. When set, the result is returned as a validated JSON string. |

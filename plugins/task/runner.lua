@@ -45,7 +45,7 @@ local opts = maki.api.register_options({
   keep_days = {
     default = 7,
     min = -1,
-    desc = "Days to keep the saved conversation of a failed or interrupted subagent, so it can be resumed. -1 keeps it forever.",
+    desc = "Days to keep the saved conversation of a subagent, so it can be resumed. -1 keeps it forever.",
   },
   live = { default = true, desc = "Show what the subagent is doing on the task row while it runs." },
   live_lines = {
@@ -91,7 +91,7 @@ local schema = {
     {
       name = "resume",
       type = "string",
-      description = "Failed, interrupted or lost task id. Reuses the original input and tool results.",
+      description = "Id of an earlier task to continue: finished, failed, interrupted or lost. Reuses the original input and tool results.",
     },
     {
       name = "subagent_type",
@@ -253,6 +253,7 @@ function Runner.prepare(input, ctx)
       thinking = input.thinking,
     },
     message = input.prompt .. (validator and STRUCTURED_OUTPUT_PROMPT_SUFFIX or ""),
+    message_suffix = validator and STRUCTURED_OUTPUT_PROMPT_SUFFIX or "",
     capture = capture,
     -- The user may have made the assignment long ago and logged out of its
     -- provider since. Naming it turns a bare 401 into something they can fix.

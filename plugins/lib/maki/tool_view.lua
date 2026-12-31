@@ -19,6 +19,7 @@ ToolView.__index = ToolView
 ToolView.RESUME_LEAD = "After the problem clears, call task with "
 -- The cut may be the user's own Esc, so the model has to wait for them.
 ToolView.CUT_RESUME_LEAD = "If the user asks to continue, call task with "
+ToolView.FOLLOW_UP_LEAD = "[For follow-up work, call task with resume="
 ToolView.FOREGROUND_LEAD = "[Could not start in the background ("
 -- A subagent someone stopped on purpose (Esc in its tab, `/tasks`,
 -- `task_stop`) did not fail, and batch draws it as stopped.
@@ -30,6 +31,20 @@ end
 
 function ToolView.is_resume_hint(line: string): boolean
   return starts_with(line, ToolView.RESUME_LEAD) or starts_with(line, ToolView.CUT_RESUME_LEAD)
+end
+
+-- A finished task's reply names its id only through this note. A background
+-- one needs none, since the message that brings its result has the id.
+function ToolView.with_follow_up(id: string, output: string): string
+  return ToolView.FOLLOW_UP_LEAD .. id .. "]\n" .. output
+end
+
+function ToolView.without_follow_up(output: string): string
+  if not starts_with(output, ToolView.FOLLOW_UP_LEAD) then
+    return output
+  end
+  local note_end = output:find("\n", 1, true)
+  return note_end and output:sub(note_end + 1) or output
 end
 
 -- The reason a task's reply gives, past the model's notes, and the lines

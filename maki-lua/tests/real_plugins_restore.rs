@@ -611,6 +611,8 @@ fn failed_call_restores_without_a_body(tool: &str) {
 const TASK_TOOL: &str = "task";
 const TASK_FAILURE: &str = "sub-agent error: overloaded";
 const TASK_RESUME_HINT: &str = "After the problem clears, call task with {\"resume\":\"s1\"}.";
+const TASK_RESULT: &str = "all clear";
+const TASK_FOLLOW_UP_NOTE: &str = "[For follow-up work, call task with resume=s1]";
 const TASK_FOREGROUND_NOTE: &str =
     "[Could not start in the background (no runtime). Ran in the foreground.]";
 
@@ -632,6 +634,20 @@ fn failed_task_restores_without_its_resume_hint(output: &str, body: &str) {
     );
     item.is_error = true;
     assert_eq!(run_restore(&host, item).body, body);
+}
+
+#[test]
+fn finished_task_restores_without_its_follow_up_note() {
+    let host = PluginHost::with_all_builtins(Arc::new(ToolRegistry::new())).unwrap();
+    let restored = restore(
+        &host,
+        TASK_TOOL,
+        json!({ "description": "audit", "prompt": "audit it" }),
+        &format!("{TASK_FOLLOW_UP_NOTE}\n{TASK_RESULT}"),
+        None,
+        Vec::new(),
+    );
+    assert_eq!(restored.body, TASK_RESULT);
 }
 
 /// The panel shows the live list, so a call's list stays folded under its

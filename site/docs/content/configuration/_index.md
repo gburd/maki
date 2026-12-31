@@ -408,7 +408,7 @@ When you turn a plugin off, one of your own plugins can take its tool name. Perm
 | `allow_model` | boolean | `false` | - | Let the model name the exact model a subagent runs on. It can pick one that costs more than the session model. |
 | `allow_model_tier` | boolean | `true` | - | Let the model pick the tier of a subagent. When off, `default_tier` decides. |
 | `default_tier` | string | - | - | Tier of a subagent when the model picks none: `strong`, `medium` or `weak`, capped at the session model's tier. Unset, it runs on the session model. |
-| `keep_days` | integer | `7` | -1 | Days to keep the saved conversation of a failed or interrupted subagent, so it can be resumed. -1 keeps it forever. |
+| `keep_days` | integer | `7` | -1 | Days to keep the saved conversation of a subagent, so it can be resumed. -1 keeps it forever. |
 | `live` | boolean | `true` | - | Show what the subagent is doing on the task row while it runs. |
 | `live_lines` | integer | `3` | 1 | Rows of the newest steps shown while a subagent runs, at most 12. Click a row to expand it. |
 | `max_concurrent` | integer | `8` | 1 | Max concurrently running subagents. |

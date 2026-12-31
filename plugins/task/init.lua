@@ -33,7 +33,7 @@ local CONTINUE = "Continue the original task from where you stopped."
 local RESUME_CALL = '{"resume":%q,"description":"resume","prompt":"'
   .. CONTINUE
   .. '"}. `prompt` can carry new instructions instead.'
-local NO_CHECKPOINT = "No failed task to resume with id %s in this chat."
+local NO_CHECKPOINT = "No saved task to resume with id %s in this chat."
 local STILL_RUNNING = "Task %s is still running."
 local SAVED_TRANSCRIPT = "%s.json"
 local SAVED_TASK = "%s.task.json"
@@ -254,6 +254,11 @@ local function run_task(input, ctx, token)
   if previous then
     prepared.options.checkpoint = previous.checkpoint
     prepared.message = (input.prompt and input.prompt ~= "") and input.prompt or CONTINUE
+    -- A cut run still has the request for a structured result ahead of it. A
+    -- finished one already answered it, so new work has to ask again.
+    if previous.record.finished then
+      prepared.message = prepared.message .. prepared.message_suffix
+    end
     if prepared.capture then
       prepared.capture.value = previous.record.value
     end
@@ -328,21 +333,26 @@ local function run_task(input, ctx, token)
   if permit then
     permit:release()
   end
+  local follow_up = false
   if saved then
+    -- A finished run stays for follow-up work, without its value: that one
+    -- was delivered, and the next run owes a new one.
     -- A cancelled run counts as failed: the host keeps this reply in the
     -- parent's history, so after a restart the model still finds the id here.
     -- A stop was someone's choice, and the model should not undo it.
-    local resumable = ok
-      and out.is_error
-      and not ToolView.is_stopped(out.llm_output)
-      and maki.fs.metadata(saved.transcript)
-    record.value = prepared.capture and prepared.capture.value
+    local resumable = ok and not ToolView.is_stopped(out.llm_output) and maki.fs.metadata(saved.transcript)
+    record.finished = ok and not out.is_error
+    record.value = not record.finished and prepared.capture and prepared.capture.value or nil
     if not resumable then
       forget_saved(saved)
     elseif write_record(saved, record) then
-      -- First, so the reply's last line is one the failure body shows.
-      local lead = ctx:cancelled() and ToolView.CUT_RESUME_LEAD or ToolView.RESUME_LEAD
-      out.llm_output = lead .. RESUME_CALL:format(id) .. "\n" .. out.llm_output
+      if record.finished then
+        follow_up = true
+      else
+        -- First, so the reply's last line is one the failure body shows.
+        local lead = ctx:cancelled() and ToolView.CUT_RESUME_LEAD or ToolView.RESUME_LEAD
+        out.llm_output = lead .. RESUME_CALL:format(id) .. "\n" .. out.llm_output
+      end
     end
   end
   if not ok then
@@ -357,6 +367,11 @@ local function run_task(input, ctx, token)
   end
   if foreground_note then
     out.llm_output = foreground_note .. "\n\n" .. out.llm_output
+  end
+  -- Only for a call the model made itself. A script gets the bare result, which
+  -- it may parse, and batch adds the note for its children.
+  if follow_up and ctx:tool_use_id() and not ctx:backgrounded() then
+    out.llm_output = ToolView.with_follow_up(id, out.llm_output)
   end
   return out
 end
@@ -396,7 +411,7 @@ local function restore(_input, output, is_error, ctx)
     end
     return failure_body(output, ctx)
   end
-  return result_body(output, ctx)
+  return result_body(ToolView.without_follow_up(output), ctx)
 end
 
 maki.api.register_tool({

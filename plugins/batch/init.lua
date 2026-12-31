@@ -44,6 +44,7 @@ local FOREGROUND_NOTE = "[Could not start in the background (%s). Ran in the for
 local MOVED_ITEM_FMT = "- %s"
 local MOVED_ITEM_HEADER_FMT = ": %s"
 local TASK_ID_FMT = " (task %s)"
+local TASK_TOOL = "task"
 local SECTION_FMT = "## %s\n"
 local SECTION_PAT = "^## (.+)$"
 
@@ -454,7 +455,12 @@ local function render_sections(children, named)
   for _, c in ipairs(children) do
     out[#out + 1] = string.format(SECTION_FMT, named and tool_label(c) or c.tool)
     if c.status == STATUS.SUCCESS then
-      out[#out + 1] = c.output or ""
+      local output = c.output or ""
+      -- The task's own restore takes the note off again.
+      if not named and c.tool == TASK_TOOL and c.task_id then
+        output = ToolView.with_follow_up(c.task_id, output)
+      end
+      out[#out + 1] = output
     else
       failed = failed + 1
       out[#out + 1] = ERROR_PREFIX .. (c.output or "")

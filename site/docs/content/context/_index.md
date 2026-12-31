@@ -212,11 +212,11 @@ They can also run in the background while the parent keeps working. [Background 
 
 ### Resume a subagent
 
-When a subagent fails or is interrupted, ask the model to continue it. Maki saves the subagent's conversation after every round, and the error gives the model the id it needs to go on from there. This also works for tasks in a `batch` and for background subagents that were [lost](/docs/background-tasks/#lost-tasks).
+Ask the model to continue a subagent that failed or was interrupted, or to give a finished one follow-up work. Maki saves the subagent's conversation after every round, and its reply gives the model the id it needs to go on from there. This also works for tasks in a `batch` and for background subagents that were [lost](/docs/background-tasks/#lost-tasks).
 
-- A saved conversation can be resumed once, and only from the chat that started it.
+- A saved conversation can be resumed once, and only from the chat that started it. The resumed run gets a new id, which can be resumed in turn.
 - It survives restarts and is deleted after `plugins.task.keep_days`, 7 by default.
-- A subagent that finished, or that was [stopped on purpose](/docs/background-tasks/#stop-a-task), cannot be resumed.
+- A subagent that was [stopped on purpose](/docs/background-tasks/#stop-a-task) cannot be resumed.
 
 Before you quit or run `/reload` during a blocking task, press `Esc`. Otherwise the id does not reach the chat, and the model cannot find it later.
 

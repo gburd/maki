@@ -64,6 +64,13 @@ const RESUME_LEAD: &str = "After the problem clears, call task with ";
 /// Mirrors `ToolView.CUT_RESUME_LEAD`.
 const CUT_RESUME_LEAD: &str = "If the user asks to continue, call task with ";
 
+/// Mirrors `ToolView.FOLLOW_UP_LEAD`.
+const FOLLOW_UP_LEAD: &str = "[For follow-up work, call task with resume=";
+const STRUCTURED_ANSWER: &str = r#"{"answer":"42"}"#;
+/// Mirrors the task plugin's `STRUCTURED_OUTPUT_PROMPT_SUFFIX`.
+const STRUCTURED_SUFFIX: &str =
+    "\n\nWhen finished, call the structured_output tool with your final result.";
+
 const TASK_TOOL: &str = "task";
 const BATCH_TOOL: &str = "batch";
 const CONTINUE_PROMPT: &str = "Continue the original task from where you stopped.";
@@ -71,7 +78,7 @@ const RESUME_FIELDS: &str =
     "A resumed task only accepts resume, prompt, background and description.";
 const RESUME_PROMPT: &str = "Report the result you already found.";
 const PEEK_RESULT: &str = "peeked";
-const NO_CHECKPOINT: &str = "No failed task to resume";
+const NO_CHECKPOINT: &str = "No saved task to resume";
 const STILL_RUNNING: &str = "is still running";
 const TRACEBACK: &str = "stack traceback";
 const SAVED_TRANSCRIPT_EXT: &str = "json";
@@ -116,6 +123,8 @@ const FOREGROUND_NOTE_TAIL: &str = "Ran in the foreground.";
 
 const SCENARIO_PLAIN: &str = "plain";
 const SCENARIO_HAPPY: &str = "happy";
+/// Reports a result on its first run only.
+const SCENARIO_HAPPY_ONCE: &str = "happy_once";
 const SCENARIO_INVALID_THEN_VALID: &str = "invalid_then_valid";
 const SCENARIO_CAPTURED_THEN_ERROR: &str = "captured_then_error";
 const SCENARIO_NEVER_STRUCTURED: &str = "never_structured";
@@ -219,6 +228,10 @@ behaviors.happy = function(sess, msg)
   local h = sess.opts.local_tools.structured_output.handler
   recorder.first_ack, recorder.first_err = h({ answer = "42" })
   return { text = "raw text ignored" }
+end
+
+behaviors.happy_once = function(sess, msg)
+  return (sess.opts.checkpoint and behaviors.never_structured or behaviors.happy)(sess, msg)
 end
 
 behaviors.invalid_then_valid = function(sess, msg)
@@ -1079,9 +1092,88 @@ fn a_resume_keeps_the_structured_result_recorded_before_the_failure() {
     let (second, _events) = call_ctx(&reg, chat.id, &run, SECOND_CALL_ID);
     let (reply, failed) = done_text(&exec(&reg, TASK_TOOL, resume, &second));
     assert!(!failed, "{reply}");
-    let parsed: Value = serde_json::from_str(&reply).expect("result is not json");
-    assert_eq!(parsed, json!({ "answer": "42" }));
-    assert_eq!(probe(&reg)["prompt_count"], json!(2));
+    assert_eq!(reply, with_follow_up(SECOND_CALL_ID, STRUCTURED_ANSWER));
+    let snap = probe(&reg);
+    assert_eq!(snap["prompt_count"], json!(2));
+    assert_eq!(snap["prompts"][1], json!(CONTINUE_PROMPT));
+}
+
+/// A structured result was delivered with the first reply, so the follow-up
+/// asks for a new one instead of handing back the old.
+#[test_case::test_case(SCENARIO_PLAIN, None, PLAIN_TEXT, RESUME_PROMPT.to_owned() ; "text")]
+#[test_case::test_case(SCENARIO_HAPPY, Some(answer_schema()), STRUCTURED_ANSWER, format!("{RESUME_PROMPT}{STRUCTURED_SUFFIX}") ; "structured")]
+fn a_finished_task_takes_follow_up_work(
+    scenario: &str,
+    schema: Option<Value>,
+    result: &str,
+    prompt: String,
+) {
+    let (reg, _host) = load_task_host();
+    let chat = Chat::live();
+    let (_trigger, run) = CancelToken::new();
+    let (first, mut events) = call_ctx(&reg, chat.id, &run, FIRST_CALL_ID);
+    let reply = reply_text(exec(&reg, TASK_TOOL, task_input(scenario, schema), &first));
+    assert_eq!(reply, with_follow_up(FIRST_CALL_ID, result));
+    let bodies = bodies_of(&mut events, FIRST_CALL_ID);
+    assert!(
+        !bodies.iter().any(|body| body.contains(FOLLOW_UP_LEAD)),
+        "{bodies:?}"
+    );
+    let [_, record] = checkpoint_files(chat.id, FIRST_CALL_ID);
+    let record: Value = serde_json::from_str(&fs::read_to_string(record).unwrap()).unwrap();
+    assert_eq!(record["value"], Value::Null);
+
+    let mut resume = resume_input(FIRST_CALL_ID);
+    resume["prompt"] = json!(RESUME_PROMPT);
+    let (second, _events) = call_ctx(&reg, chat.id, &run, SECOND_CALL_ID);
+    let reply = reply_text(exec(&reg, TASK_TOOL, resume, &second));
+    assert_eq!(reply, with_follow_up(SECOND_CALL_ID, result));
+    assert_eq!(probe(&reg)["prompts"][1], json!(prompt));
+}
+
+/// Without a value of its own the resumed run fails, rather than pass off the
+/// old result as the answer to new work.
+#[test]
+fn a_structured_follow_up_never_repeats_the_old_result() {
+    let (reg, _host) = load_task_host();
+    let chat = Chat::live();
+    let (_trigger, run) = CancelToken::new();
+    let (first, _events) = call_ctx(&reg, chat.id, &run, FIRST_CALL_ID);
+    let input = task_input(SCENARIO_HAPPY_ONCE, Some(answer_schema()));
+    reply_text(exec(&reg, TASK_TOOL, input, &first));
+
+    let (second, _events) = call_ctx(&reg, chat.id, &run, SECOND_CALL_ID);
+    let resume = resume_input(FIRST_CALL_ID);
+    let (reply, failed) = done_text(&exec(&reg, TASK_TOOL, resume, &second));
+    assert!(failed, "{reply}");
+}
+
+/// A batch child has no call id of its own, so its section names the task.
+#[test]
+fn a_finished_task_in_a_batch_takes_follow_up_work() {
+    let (reg, host) = load_live_host();
+    load_source_as_bundled(
+        &host,
+        BATCH_PLUGIN,
+        BATCH_PLUGIN_SRC,
+        BundledLoad::default(),
+    )
+    .unwrap();
+    let chat = Chat::live();
+    let (_trigger, run) = CancelToken::new();
+    let (mut ctx, mut events) = call_ctx(&reg, chat.id, &run, FIRST_CALL_ID);
+    ctx.provider = scripted(vec![Turn::Call(peek_call()), Turn::Answer(LIVE_ANSWER)]);
+    let batch = batch_of_one(task_input(LIVE_NAME, None));
+    let reply = reply_text(exec(&reg, BATCH_TOOL, batch, &ctx));
+    let (_, note) = reply.split_once(FOLLOW_UP_LEAD).expect("a follow-up note");
+    let (id, rest) = note.split_once("]\n").unwrap();
+    assert!(rest.starts_with(LIVE_ANSWER), "{reply}");
+    let bodies = bodies_of(&mut events, FIRST_CALL_ID);
+    assert!(
+        !bodies.iter().any(|body| body.contains(FOLLOW_UP_LEAD)),
+        "{bodies:?}"
+    );
+    assert_resumes(&reg, &chat, resume_input(id));
 }
 
 #[test]
@@ -1240,6 +1332,11 @@ fn reply_text(done: ToolDoneEvent) -> String {
     text
 }
 
+/// What a finished blocking task replies to the model that called it.
+fn with_follow_up(id: &str, result: &str) -> String {
+    format!("{FOLLOW_UP_LEAD}{id}]\n{result}")
+}
+
 #[test]
 fn a_moved_task_keeps_its_slot_and_the_next_task_waits_visibly() {
     let mut opts = serde_json::Map::new();
@@ -1302,7 +1399,10 @@ fn a_moved_task_keeps_its_slot_and_the_next_task_waits_visibly() {
     release(&reg, SCENARIO_PARKED_SECOND);
     let result = second.finish();
     assert!(!result.backgrounded);
-    assert_eq!(reply_text(result), PLAIN_TEXT);
+    assert_eq!(
+        reply_text(result),
+        with_follow_up(SECOND_CALL_ID, PLAIN_TEXT)
+    );
     let final_body = next_event(&mut second.events, |event| match event {
         AgentEvent::ToolSnapshot { snapshot, .. } => Some(snapshot.text()),
         _ => None,
@@ -1463,7 +1563,10 @@ fn the_card_of_a_running_task_shows_the_header_its_tool_drew() {
 
     parked.wait_started();
     parked.release.send(()).unwrap();
-    assert_eq!(reply_text(call.finish()), LIVE_ANSWER);
+    assert_eq!(
+        reply_text(call.finish()),
+        with_follow_up(LIVE_CALL_ID, LIVE_ANSWER)
+    );
     let last_frame = card_lines(&card);
     assert!(
         last_frame
@@ -1619,7 +1722,12 @@ fn rate_limited_task_resumes_after_its_completed_tool_call(
     let refused = exec(&reg, TASK_TOOL, invalid, &second);
     assert!(refused.is_error && refused.output.as_text().contains(RESUME_FIELDS));
     let done = finish(exec(&reg, TASK_TOOL, resume.clone(), &second));
-    assert_eq!(reply_text(done), LIVE_ANSWER);
+    let answer = if background {
+        LIVE_ANSWER.to_owned()
+    } else {
+        with_follow_up(SECOND_CALL_ID, LIVE_ANSWER)
+    };
+    assert_eq!(reply_text(done), answer);
     let reused = exec(&reg, TASK_TOOL, resume, &second);
     assert!(reused.is_error && reused.output.as_text().contains(NO_CHECKPOINT));
 }
@@ -1637,7 +1745,10 @@ fn assert_resumes(reg: &Arc<ToolRegistry>, chat: &Chat, resume: Value) {
     let (_trigger, run) = CancelToken::new();
     let (mut ctx, _events) = call_ctx(reg, chat.id, &run, THIRD_CALL_ID);
     ctx.provider = scripted(vec![Turn::Resume(CONTINUE_PROMPT)]);
-    assert_eq!(reply_text(exec(reg, TASK_TOOL, resume, &ctx)), LIVE_ANSWER);
+    assert_eq!(
+        reply_text(exec(reg, TASK_TOOL, resume, &ctx)),
+        with_follow_up(THIRD_CALL_ID, LIVE_ANSWER)
+    );
 }
 
 /// What a deploy does to `maki -p`: the run is cut while a subagent waits on
@@ -1685,8 +1796,11 @@ fn a_task_cut_mid_run_resumes_from_the_rounds_it_saved(tool: &'static str, input
     );
 
     assert_resumes(&reg, &chat, resume.clone());
-    let left = saved_files(chat.id);
-    assert!(left.is_empty(), "a finished task leaves no files: {left:?}");
+    assert_eq!(
+        saved_files(chat.id),
+        checkpoint_files(chat.id, THIRD_CALL_ID),
+        "the resumed run replaces the files it came from"
+    );
     let (_trigger, run) = CancelToken::new();
     let (second, _events) = call_ctx(&reg, chat.id, &run, SECOND_CALL_ID);
     let (again, _) = done_text(&exec(&reg, TASK_TOOL, resume, &second));
