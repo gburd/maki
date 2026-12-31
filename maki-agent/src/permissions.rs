@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use maki_config::{
-    DefaultEffect, Effect, FILE_WRITE_TOOLS, PROJECT_DIR, PermissionRule, PermissionTarget,
-    PermissionsConfig, ProjectConfig, ToolKey, append_permission_rule,
+    DefaultEffect, Effect, FILE_WRITE_TOOLS, GatedFile, PROJECT_DIR, PermissionRule,
+    PermissionTarget, PermissionsConfig, ProjectConfig, ToolKey, append_permission_rule,
 };
 use maki_storage::blocking;
 use maki_storage::id::{MakiId, SessionRef};
@@ -1195,17 +1195,20 @@ fn is_file_write(tool: &ToolKey) -> bool {
     matches!(tool, ToolKey::Native(name) if FILE_WRITE_TOOLS.contains(&name.as_ref()))
 }
 
-/// Any `.maki` folder (a nested project loads its own), the global config dir
-/// and the package site dir. Files there run at startup or decide what runs
+/// Any `.maki` folder or `.mcp.json` (a nested project loads its own), the global
+/// config dir and the package site dir. Files there run at startup or decide what runs
 /// without asking, like the package approvals, so text the agent happens to
 /// read must never change them quietly. The path is checked as spelled too,
 /// because `.maki` itself can be a symlink.
 fn writes_maki_config(scope: &str) -> bool {
     let landing = normalize_scope_prefix(scope);
-    let in_project_dir = |path: &Path| path.components().any(|c| c.as_os_str() == PROJECT_DIR);
+    let in_project = |path: &Path| {
+        path.components().any(|c| c.as_os_str() == PROJECT_DIR)
+            || path.ends_with(GatedFile::SharedMcp.file_name())
+    };
     let under = |dir: PathBuf| landing.starts_with(normalize_scope_prefix(dir));
-    in_project_dir(Path::new(scope))
-        || in_project_dir(&landing)
+    in_project(Path::new(scope))
+        || in_project(&landing)
         || maki_storage::paths::config_dir().is_ok_and(under)
         || maki_storage::paths::data_dir().is_ok_and(|dir| under(dir.join(PACKAGE_SITE_DIR)))
 }
@@ -1995,7 +1998,10 @@ mod tests {
     #[test_case(".maki/permissions.toml", PROMPTS ; "gated_file")]
     #[test_case(".maki/lua/helpers.lua", PROMPTS ; "required_module")]
     #[test_case("vendor/lib/.maki/init.lua", PROMPTS ; "nested_project")]
+    #[test_case(".mcp.json", PROMPTS ; "shared_mcp_file")]
+    #[test_case("vendor/lib/.mcp.json", PROMPTS ; "nested_shared_mcp_file")]
     #[test_case(".maki-notes/todo.md", ALLOWED ; "lookalike_folder")]
+    #[test_case("docs/my.mcp.json", ALLOWED ; "lookalike_file")]
     fn builtin_cwd_allow_stops_at_maki_config(path: &str, expected: &str) {
         let project = tempfile::tempdir().unwrap();
         let mgr = mgr_with(PermissionsConfig::default(), project.path().to_path_buf());

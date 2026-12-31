@@ -21,6 +21,7 @@ use tracing::warn;
 pub const PROJECT_DIR: &str = ".maki";
 const PERMISSIONS_FILE: &str = "permissions.toml";
 const ENV_FILE: &str = ".env";
+const ENV_DEFAULT_SEPARATOR: &str = ":-";
 pub const UNTRUSTED_PROJECT_WRITE: &str =
     "folder is not trusted, so nothing was saved to .maki/permissions.toml";
 const FILE_SKIPPED: &str = "permissions file not loaded, correct it for its rules to count";
@@ -471,8 +472,9 @@ pub const TOP_LEVEL_FIELDS: &[ConfigField] = &[
 /// Expand `${VAR}` references in a config value from the process environment.
 /// A variable that is unset OR set to empty fails with `Err(var)`, so callers
 /// reject the whole value instead of sending a partially expanded one (e.g.
-/// `Bearer ` with nothing after it). An unterminated `${` passes through
-/// literally; there is no escape syntax for a literal `${`.
+/// `Bearer ` with nothing after it). `${VAR:-default}` uses the default
+/// instead of failing. An unterminated `${` passes through literally; there is
+/// no escape syntax for a literal `${`.
 pub fn expand_env(value: &str) -> Result<String, String> {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
@@ -481,10 +483,11 @@ pub fn expand_env(value: &str) -> Result<String, String> {
         let after = &rest[start + 2..];
         match after.find('}') {
             Some(end) => {
-                let var = &after[..end];
-                match std::env::var(var) {
-                    Ok(v) if !v.is_empty() => out.push_str(&v),
-                    _ => return Err(var.to_string()),
+                let (var, default) = split_env_default(&after[..end]);
+                match (std::env::var(var), default) {
+                    (Ok(v), _) if !v.is_empty() => out.push_str(&v),
+                    (_, Some(default)) => out.push_str(default),
+                    (_, None) => return Err(var.to_string()),
                 }
                 rest = &after[end + 1..];
             }
@@ -498,12 +501,20 @@ pub fn expand_env(value: &str) -> Result<String, String> {
     Ok(out)
 }
 
+fn split_env_default(reference: &str) -> (&str, Option<&str>) {
+    match reference.split_once(ENV_DEFAULT_SEPARATOR) {
+        Some((var, default)) => (var, Some(default)),
+        None => (reference, None),
+    }
+}
+
 /// The variable names [`expand_env`] would look up in `value`.
 pub fn env_var_refs(value: &str) -> impl Iterator<Item = &str> {
     value
         .split("${")
         .skip(1)
-        .filter_map(|part| part.split_once('}').map(|(var, _)| var))
+        .filter_map(|part| part.split_once('}'))
+        .map(|(reference, _)| split_env_default(reference).0)
 }
 
 #[derive(Debug, Error)]
@@ -5908,6 +5919,21 @@ mod tests {
             expand_env("${MAKI_TEST_HDR_A_71535}-${MAKI_TEST_HDR_B_71535}").as_deref(),
             Ok("a-b")
         );
+    }
+
+    #[test_case("${MAKI_TEST_HDR_DEF_71535:-fallback}", "fallback" ; "unset_uses_the_default")]
+    #[test_case("a${MAKI_TEST_HDR_DEF_71535:-}b", "ab" ; "default_may_be_empty")]
+    #[test_case("${MAKI_TEST_HDR_SET_71535:-fallback}", "set" ; "a_value_beats_the_default")]
+    fn expand_env_default(value: &str, expected: &str) {
+        // SAFETY: see the note on environment variables at the top of this module.
+        unsafe { std::env::set_var("MAKI_TEST_HDR_SET_71535", "set") };
+        assert_eq!(expand_env(value).as_deref(), Ok(expected));
+    }
+
+    #[test]
+    fn env_var_refs_leaves_out_the_default() {
+        let refs: Vec<_> = env_var_refs("${A:-x} ${B}").collect();
+        assert_eq!(refs, ["A", "B"]);
     }
 
     #[test]

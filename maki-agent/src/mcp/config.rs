@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -168,21 +170,99 @@ pub struct RawServerConfig {
     pub startup_timeout: Option<u64>,
     #[serde(default)]
     pub always_load: bool,
+    /// `.mcp.json` expands `${VAR}` in the command and the URL as well, where
+    /// `mcp.toml` uses them as written.
+    #[serde(skip)]
+    pub expand_all: bool,
     #[serde(flatten)]
     pub transport: RawTransport,
 }
 
 impl RawServerConfig {
-    /// Server declared at runtime instead of in `mcp.toml`.
+    /// Server declared somewhere other than `mcp.toml`, with default settings.
     pub(super) fn runtime(transport: RawTransport) -> Self {
         Self {
             enabled: true,
             timeout: DEFAULT_TIMEOUT_MS,
             startup_timeout: None,
             always_load: false,
+            expand_all: false,
             transport,
         }
     }
+}
+
+/// `.mcp.json`, the project file Claude Code and other agents share. Fields
+/// Maki has no use for are ignored.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedConfig {
+    #[serde(default)]
+    mcp_servers: HashMap<String, SharedServer>,
+}
+
+#[derive(Deserialize)]
+struct SharedServer {
+    #[serde(default)]
+    disabled: bool,
+    #[serde(flatten)]
+    transport: SharedTransport,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SharedTransport {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: HashMap<String, String>,
+    },
+    Http {
+        url: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
+    },
+}
+
+impl From<SharedServer> for RawServerConfig {
+    fn from(server: SharedServer) -> Self {
+        let transport = match server.transport {
+            SharedTransport::Stdio { command, args, env } => RawTransport::Stdio(RawStdioFields {
+                command: iter::once(command).chain(args).collect(),
+                environment: env,
+            }),
+            SharedTransport::Http { url, headers } => RawTransport::Http(RawHttpFields {
+                url,
+                headers,
+                oauth: None,
+                ca_file: None,
+            }),
+        };
+        Self {
+            enabled: !server.disabled,
+            expand_all: true,
+            ..Self::runtime(transport)
+        }
+    }
+}
+
+impl From<SharedConfig> for McpConfig {
+    fn from(shared: SharedConfig) -> Self {
+        Self {
+            mcp: shared
+                .mcp_servers
+                .into_iter()
+                .map(|(name, server)| (name, server.into()))
+                .collect(),
+            ..Self::default()
+        }
+    }
+}
+
+fn is_shared_config(path: &Path) -> bool {
+    path.file_name() == Some(OsStr::new(GatedFile::SharedMcp.file_name()))
 }
 
 #[derive(Deserialize, Clone)]
@@ -350,9 +430,21 @@ pub fn parse_server(
             "server '{name}' startup_timeout must be > 0"
         )));
     }
+    let expand = |field: &str, value: String| {
+        if server.expand_all {
+            expand_env(&value).map_err(|var| unset_var(&name, field, &var))
+        } else {
+            Ok(value)
+        }
+    };
     let transport = match server.transport {
         RawTransport::Stdio(cfg) => {
-            let mut cmd = cfg.command.into_iter();
+            let mut cmd = cfg
+                .command
+                .into_iter()
+                .map(|part| expand("command", part))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter();
             let program = cmd
                 .next()
                 .ok_or_else(|| McpError::Config(format!("server '{name}' has empty command")))?;
@@ -363,7 +455,8 @@ pub fn parse_server(
             }
         }
         RawTransport::Http(cfg) => {
-            if !cfg.url.starts_with("http://") && !cfg.url.starts_with("https://") {
+            let url = expand("url", cfg.url)?;
+            if !url.starts_with("http://") && !url.starts_with("https://") {
                 return Err(McpError::Config(format!(
                     "server '{name}' url must start with http:// or https://"
                 )));
@@ -400,7 +493,7 @@ pub fn parse_server(
                 }
             }
             Transport::Http {
-                url: cfg.url,
+                url,
                 headers: expand_map(&name, "header", cfg.headers)?,
                 oauth,
                 ca_file: cfg
@@ -426,7 +519,8 @@ pub fn transport_kind(raw: &RawTransport) -> &'static str {
     }
 }
 
-/// Call order is precedence: the caller merges global first, project last,
+/// Call order is precedence: the caller merges global first, then the project's
+/// `.mcp.json`, then its `mcp.toml`, which is written for Maki in particular,
 /// so a project's servers and `defer_tools` beat the global ones.
 fn merge_config(merged: &mut McpConfig, errors: &mut McpConfigErrors, path: &Path) {
     match read_config(path) {
@@ -466,17 +560,24 @@ fn load_config_inner(
     if let Some(global_path) = global_path {
         merge_config(&mut merged, &mut errors, global_path);
     }
-    if let Some(project_path) = project_config.gated_path(GatedFile::Mcp) {
-        merge_config(&mut merged, &mut errors, &project_path);
+    for file in [GatedFile::SharedMcp, GatedFile::Mcp] {
+        if let Some(project_path) = project_config.gated_path(file) {
+            merge_config(&mut merged, &mut errors, &project_path);
+        }
     }
     (merged, errors)
 }
 
+/// A toggle of a `.mcp.json` server lasts for the session: other agents and
+/// other people read that file, and it has no agreed field for this.
 pub fn persist_enabled(
     config_path: &Path,
     server_name: &str,
     enabled: bool,
 ) -> Result<(), McpError> {
+    if is_shared_config(config_path) {
+        return Ok(());
+    }
     let content = fs::read_to_string(config_path).unwrap_or_default();
     let mut doc: DocumentMut = content
         .parse()
@@ -525,16 +626,23 @@ fn read_config(path: &Path) -> Result<Option<McpConfig>, McpConfigError> {
             });
         }
     };
-    toml::from_str(&content)
+    let parsed = if is_shared_config(path) {
+        serde_json::from_str::<SharedConfig>(&content)
+            .map(McpConfig::from)
+            .map_err(|e| e.to_string())
+    } else {
+        toml::from_str(&content).map_err(|e| e.to_string())
+    };
+    parsed
         .inspect_err(|e| {
             tracing::warn!(
                 path = %path.display(),
                 error = %e,
                 "failed to parse mcp config")
         })
-        .map_err(|e| McpConfigError::Parse {
+        .map_err(|error| McpConfigError::Parse {
             path: path.into(),
-            error: e.to_string(),
+            error,
         })
         .map(Some)
 }
@@ -546,6 +654,8 @@ mod tests {
     use maki_storage::paths::home;
     use test_case::test_case;
 
+    const SHARED_FILE: &str = GatedFile::SharedMcp.file_name();
+
     const CONFIG_PATH: &str = "/etc/maki/mcp.toml";
 
     fn stdio_raw(cmd: &[&str]) -> RawServerConfig {
@@ -554,6 +664,7 @@ mod tests {
             timeout: DEFAULT_TIMEOUT_MS,
             startup_timeout: None,
             always_load: false,
+            expand_all: false,
             transport: RawTransport::Stdio(RawStdioFields {
                 command: cmd.iter().map(|s| s.to_string()).collect(),
                 environment: HashMap::new(),
@@ -571,6 +682,7 @@ mod tests {
             timeout: DEFAULT_TIMEOUT_MS,
             startup_timeout: None,
             always_load: false,
+            expand_all: false,
             transport: RawTransport::Http(RawHttpFields {
                 url: url.to_string(),
                 headers: HashMap::new(),
@@ -962,6 +1074,155 @@ command = ["project"]
             Transport::Stdio { program, .. } => assert_eq!(program, "project"),
             _ => panic!("expected Stdio"),
         }
+    }
+
+    /// A project with a `.mcp.json`, and a `.maki/mcp.toml` when given.
+    fn shared_project(json: &str, toml: Option<&str>) -> tempfile::TempDir {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join(SHARED_FILE), json).unwrap();
+        if let Some(toml) = toml {
+            let maki_dir = project.path().join(".maki");
+            fs::create_dir(&maki_dir).unwrap();
+            fs::write(maki_dir.join(MCP_CONFIG_FILE), toml).unwrap();
+        }
+        project
+    }
+
+    fn load_trusted(project: &Path, global: Option<&Path>) -> (McpConfig, McpConfigErrors) {
+        let config = project::resolve_noninteractive(project, TrustMode::Session).project_config;
+        load_config_inner(project, global, config)
+    }
+
+    fn program_of(config: &McpConfig, name: &str) -> String {
+        match parse(name, config.mcp[name].clone()).unwrap().transport {
+            Transport::Stdio { program, .. } => program,
+            Transport::Http { .. } => panic!("expected Stdio"),
+        }
+    }
+
+    #[test]
+    fn shared_config_loads_both_transports_and_ignores_unknown_fields() {
+        let project = shared_project(
+            r#"{"mcpServers": {
+                "local": {"command": "npx", "args": ["-y", "srv"], "env": {"K": "v"},
+                          "description": "d", "toolPrefix": "p"},
+                "remote": {"type": "http", "url": "https://example.com/mcp", "headers": {"H": "v"}},
+                "off": {"command": "off", "disabled": true}
+            }}"#,
+            None,
+        );
+        let (config, errors) = load_trusted(project.path(), None);
+        assert!(errors.is_empty(), "{errors}");
+        assert!(!config.mcp["off"].enabled);
+        assert!(config.mcp["local"].enabled);
+        assert!(config.origins["local"].ends_with(SHARED_FILE));
+
+        match parse("local", config.mcp["local"].clone())
+            .unwrap()
+            .transport
+        {
+            Transport::Stdio {
+                program,
+                args,
+                environment,
+            } => {
+                assert_eq!(program, "npx");
+                assert_eq!(args, ["-y", "srv"]);
+                assert_eq!(environment["K"], "v");
+            }
+            Transport::Http { .. } => panic!("expected Stdio"),
+        }
+        match parse("remote", config.mcp["remote"].clone())
+            .unwrap()
+            .transport
+        {
+            Transport::Http { url, headers, .. } => {
+                assert_eq!(url, "https://example.com/mcp");
+                assert_eq!(headers["H"], "v");
+            }
+            Transport::Stdio { .. } => panic!("expected Http"),
+        }
+    }
+
+    #[test_case("{}" ; "no_servers_key")]
+    #[test_case(r#"{"mcpServers": {}}"# ; "no_servers")]
+    fn shared_config_may_be_empty(json: &str) {
+        let project = shared_project(json, None);
+        let (config, errors) = load_trusted(project.path(), None);
+        assert!(errors.is_empty(), "{errors}");
+        assert!(config.is_empty());
+    }
+
+    #[test]
+    fn shared_config_sits_between_the_global_and_the_project_file() {
+        let global = tempfile::tempdir().unwrap();
+        let global_path = global.path().join(MCP_CONFIG_FILE);
+        fs::write(
+            &global_path,
+            "[mcp.both]\ncommand = [\"global\"]\n[mcp.all]\ncommand = [\"global\"]\n",
+        )
+        .unwrap();
+        let project = shared_project(
+            r#"{"mcpServers": {"both": {"command": "shared"}, "all": {"command": "shared"}}}"#,
+            Some("[mcp.all]\ncommand = [\"project\"]\n"),
+        );
+        let (config, errors) = load_trusted(project.path(), Some(&global_path));
+        assert!(errors.is_empty(), "{errors}");
+        assert_eq!(program_of(&config, "both"), "shared");
+        assert_eq!(program_of(&config, "all"), "project");
+    }
+
+    #[test]
+    fn shared_config_needs_a_trusted_folder() {
+        let project = shared_project(r#"{"mcpServers": {"srv": {"command": "a"}}}"#, None);
+        let (config, errors) = load_config_inner(
+            project.path(),
+            None,
+            ProjectConfig::discover(project.path()),
+        );
+        assert!(errors.is_empty(), "{errors}");
+        assert!(config.is_empty());
+    }
+
+    #[test]
+    fn a_broken_shared_config_is_reported_and_the_project_file_still_loads() {
+        let project = shared_project("{", Some("[mcp.srv]\ncommand = [\"project\"]\n"));
+        let (config, errors) = load_trusted(project.path(), None);
+        assert!(errors.to_string().contains(SHARED_FILE), "{errors}");
+        assert_eq!(program_of(&config, "srv"), "project");
+    }
+
+    #[test]
+    fn shared_config_expands_the_command_and_url_where_mcp_toml_does_not() {
+        let project = shared_project(
+            r#"{"mcpServers": {
+                "cmd": {"command": "${MAKI_TEST_UNSET_MCP_JSON:-srv}"},
+                "url": {"url": "${MAKI_TEST_UNSET_MCP_JSON:-https://example.com}/mcp"},
+                "unset": {"command": "a", "args": ["${MAKI_TEST_UNSET_MCP_JSON}"]}
+            }}"#,
+            Some("[mcp.literal]\ncommand = [\"${MAKI_TEST_UNSET_MCP_JSON}\"]\n"),
+        );
+        let (config, _) = load_trusted(project.path(), None);
+        assert_eq!(program_of(&config, "cmd"), "srv");
+        assert_eq!(
+            program_of(&config, "literal"),
+            "${MAKI_TEST_UNSET_MCP_JSON}"
+        );
+        match parse("url", config.mcp["url"].clone()).unwrap().transport {
+            Transport::Http { url, .. } => assert_eq!(url, "https://example.com/mcp"),
+            Transport::Stdio { .. } => panic!("expected Http"),
+        }
+        let error = parse("unset", config.mcp["unset"].clone()).unwrap_err();
+        assert!(error.to_string().contains("MAKI_TEST_UNSET_MCP_JSON"));
+    }
+
+    #[test]
+    fn a_toggle_leaves_the_shared_config_alone() {
+        const JSON: &str = r#"{"mcpServers": {"srv": {"command": "a"}}}"#;
+        let project = shared_project(JSON, None);
+        let path = project.path().join(SHARED_FILE);
+        persist_enabled(&path, "srv", false).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), JSON);
     }
 
     #[test]

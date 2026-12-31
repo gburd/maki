@@ -67,7 +67,7 @@ const DESCRIPTION_HIT_SCORE: usize = 1;
 const MAX_OVERFLOW_NAMES: usize = 20;
 const SEARCH_NO_MATCH: &str = "No deferred MCP tools matched";
 const SEARCH_STOPPED_PREFIX: &str = "MCP servers not running: ";
-const CONFIG_READ_HINT: &str = "Edits to mcp.toml only apply after a reload or restart.";
+const CONFIG_READ_HINT: &str = "Edits to MCP config files only apply after a reload or restart.";
 const SEARCH_OVERFLOW_PREFIX: &str = "Also matched but not loaded: ";
 /// A nested search loads nothing, so it must not promise a next request that
 /// carries the matches.
@@ -1522,6 +1522,7 @@ mod tests {
             timeout: DEFAULT_TIMEOUT_MS,
             startup_timeout: None,
             always_load: false,
+            expand_all: false,
             transport: RawTransport::Stdio(RawStdioFields {
                 command: cmd.iter().map(|s| s.to_string()).collect(),
                 environment: HashMap::new(),

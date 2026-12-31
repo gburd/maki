@@ -7,8 +7,8 @@ group = "Reference"
 
 # Folder Trust
 
-A project `.maki` directory can run code on your machine before you type
-anything. Maki loads none of it until you trust the folder.
+A project's `.maki` directory and its `.mcp.json` can run code on your machine
+before you type anything. Maki loads none of it until you trust the folder.
 
 | Gated file | What it can do |
 |------------|----------------|
@@ -16,6 +16,7 @@ anything. Maki loads none of it until you trust the folder.
 | `.maki/permissions.toml` | decides which tools run without asking |
 | `.maki/init.lua` | runs Lua inside Maki's own process at startup |
 | `.maki/mcp.toml` | starts MCP servers as child processes |
+| `.mcp.json` | starts MCP servers as child processes |
 
 The first interactive start in an untrusted project draws a card before the
 main UI opens, listing the gated files it found. It takes three answers:

@@ -16,10 +16,11 @@ Add servers under `[mcp.*]` in your MCP config:
 - **Global**: `~/.config/maki/mcp.toml`
 - **Project**: `.maki/mcp.toml` in the active Git checkout, or in the working
   directory outside Git
+- **Shared project file**: [`.mcp.json`](#mcp-json) in the same folder
 
-A project server replaces a global server with the same name. Their fields are
-not merged. Servers in the project file start only after you
-[trust that folder](/docs/folder-trust/).
+A project server replaces a global server with the same name, and `mcp.toml`
+wins over `.mcp.json`. Their fields are not merged. Servers in the project files
+start only after you [trust that folder](/docs/folder-trust/).
 
 ### Stdio
 
@@ -42,12 +43,37 @@ url = "https://mcp.example.com/mcp"
 headers = { Authorization = "Bearer ${ANALYTICS_TOKEN}" }
 ```
 
+### `.mcp.json` {#mcp-json}
+
+Many projects ship the `.mcp.json` that Claude Code and other agents read. Maki
+reads it too:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "gh",
+      "args": ["mcp-server"],
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    },
+    "analytics": {
+      "type": "http",
+      "url": "${ANALYTICS_URL:-https://mcp.example.com}/mcp"
+    }
+  }
+}
+```
+
+Maki uses `command`, `args`, `env`, `url`, `headers` and `disabled`, and ignores
+the rest. `${VAR}` works in all of them except `disabled`. For timeouts, OAuth or
+`always_load`, define the server in `.maki/mcp.toml` under the same name.
+
 ### Secrets
 
 `${VAR}` is read from the environment in `headers`, `environment`, `ca_file`,
 and the OAuth `client_id` and `client_secret`. Other fields, `url` included,
 are used as written. A server that references an unset or empty variable does
-not start.
+not start, unless you give a default with `${VAR:-default}`.
 
 Maki removes provider API keys such as `ANTHROPIC_API_KEY` from the processes it
 starts. If a stdio server needs one, pass it on:
@@ -165,9 +191,9 @@ Permission rules for these tools go under `[mcp.<server>]` in `permissions.toml`
 
 ## Runtime toggling
 
-`/mcp` lists your servers and turns them on or off. The change is saved to the config file that defines the server.
+`/mcp` lists your servers and turns them on or off. The change is saved to the config file that defines the server. For a server from `.mcp.json` it lasts for the session, because other tools share that file.
 
-Maki reads `mcp.toml` at startup and on `/reload`. After editing the file by hand, run `/reload` to apply it.
+Maki reads these files at startup and on `/reload`. After editing one by hand, run `/reload` to apply it.
 
 ## Status
 

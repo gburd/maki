@@ -67,7 +67,7 @@ Plan mode changes the flow for two kinds of tools:
 
 To block a tool from the last row, turn its plugin off in `init.lua` with `plugins.read = { enabled = false }`.
 
-Writes to Maki's own config prompt even inside your project. That covers any `.maki` folder and the global config directory, because code there runs at startup and can allow tools. Answering "always" there allows that one file rather than its folder.
+Writes to Maki's own config prompt even inside your project. That covers any `.maki` folder, any `.mcp.json` and the global config directory, because code there runs at startup and can allow tools. Answering "always" there allows that one file rather than its folder.
 
 `batch` and `code_execution` run without a prompt of their own, and each tool they call is checked separately. Inside `code_execution`, `open()` counts as `read` or `write`. Creating a directory works only where `write` would run without a prompt.
 

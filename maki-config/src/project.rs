@@ -18,7 +18,7 @@ const TERMINAL_TRUST_QUESTION: &str = "Trust this folder? [y/N]";
 const SHARED_FILE_POWERS: &str =
     "which can change the environment, start processes, and run Lua code";
 const NO_SHARED_FILES_YET: &str =
-    "This project ships no .maki files yet, but any added later would ask again.";
+    "This project ships no shared config files yet, but any added later would ask again.";
 const ADDED_SINCE_TRUSTED: &str = "since you trusted it";
 /// An answer given without knowing what the question covers is not consent, and
 /// the card is too small to explain the whole gate.
@@ -31,7 +31,8 @@ const HOW_TO_TRUST: &str =
 const CLEAR_THE_REJECTION: &str = "or `maki trust remove PATH` to clear the decision";
 const REJECTION_NOT_SAVED: &str = "folder rejection was not saved";
 
-/// A file under `.maki/` that only a trusted folder may hand to Maki.
+/// A project file that only a trusted folder may hand to Maki. All of them live
+/// under `.maki/`, except the `.mcp.json` that other agents read too.
 ///
 /// `config.toml` is deliberately absent. Maki stopped reading it, so it can do
 /// nothing, and asking about a file that has no powers is a question with no
@@ -42,6 +43,7 @@ pub enum GatedFile {
     Permissions,
     InitLua,
     Mcp,
+    SharedMcp,
 }
 
 impl GatedFile {
@@ -59,6 +61,7 @@ impl GatedFile {
             GatedFile::Permissions => "permissions.toml",
             GatedFile::InitLua => "init.lua",
             GatedFile::Mcp => "mcp.toml",
+            GatedFile::SharedMcp => ".mcp.json",
         }
     }
 
@@ -70,14 +73,28 @@ impl GatedFile {
             }
             GatedFile::Permissions => "decides which tools run without asking",
             GatedFile::InitLua => "runs Lua inside Maki's own process at startup",
-            GatedFile::Mcp => "starts MCP servers as child processes",
+            GatedFile::Mcp | GatedFile::SharedMcp => "starts MCP servers as child processes",
+        }
+    }
+
+    fn path_in(self, config_root: &Path) -> PathBuf {
+        match self {
+            GatedFile::SharedMcp => config_root.join(self.file_name()),
+            GatedFile::Env | GatedFile::Permissions | GatedFile::InitLua | GatedFile::Mcp => {
+                config_root.join(PROJECT_DIR).join(self.file_name())
+            }
         }
     }
 }
 
 impl std::fmt::Display for GatedFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{PROJECT_DIR}/{}", self.file_name())
+        match self {
+            GatedFile::SharedMcp => f.write_str(self.file_name()),
+            GatedFile::Env | GatedFile::Permissions | GatedFile::InitLua | GatedFile::Mcp => {
+                write!(f, "{PROJECT_DIR}/{}", self.file_name())
+            }
+        }
     }
 }
 
@@ -134,7 +151,7 @@ impl ProjectConfig {
     /// at any trust level so a repository can narrow the agent inside it, and
     /// [`crate::load_permissions`] is the only place that exception belongs.
     pub(crate) fn project_file(&self, file: GatedFile) -> PathBuf {
-        self.config_root.join(PROJECT_DIR).join(file.file_name())
+        file.path_in(&self.config_root)
     }
 
     pub(crate) fn with_trust(mut self, trusted: bool) -> Self {
@@ -255,7 +272,7 @@ impl TrustState {
     pub fn restricted_warning(&self) -> Option<String> {
         let question = self.question()?;
         let folder = question.folder.path().display();
-        let added = name_list(question.added.iter().map(|file| file.file_name()));
+        let added = name_list(&question.added);
         let reason = match (self, added) {
             (TrustState::Declined(_), _) => {
                 format!("folder trust was rejected; {HOW_TO_TRUST}, {CLEAR_THE_REJECTION}")
@@ -543,17 +560,15 @@ pub fn trust_question_lines(question: &TrustQuestion) -> Vec<String> {
         "Maki can load shared project configuration from {}.",
         question.folder.path().display()
     )];
-    lines.push(
-        match name_list(question.named().iter().map(|file| file.file_name())) {
-            Some(files) if question.added.is_empty() => {
-                format!("This project ships {files}, {SHARED_FILE_POWERS}.")
-            }
-            Some(files) => {
-                format!("This project added {files} {ADDED_SINCE_TRUSTED}, {SHARED_FILE_POWERS}.")
-            }
-            None => NO_SHARED_FILES_YET.to_owned(),
-        },
-    );
+    lines.push(match name_list(question.named()) {
+        Some(files) if question.added.is_empty() => {
+            format!("This project ships {files}, {SHARED_FILE_POWERS}.")
+        }
+        Some(files) => {
+            format!("This project added {files} {ADDED_SINCE_TRUSTED}, {SHARED_FILE_POWERS}.")
+        }
+        None => NO_SHARED_FILES_YET.to_owned(),
+    });
     lines.push(String::new());
     lines.push(TRUST_DOCS.to_owned());
     lines
@@ -584,11 +599,10 @@ pub fn confirm_trust(
 /// is recorded against, so `maki trust add` and `resolve` agree on what an
 /// answer covers.
 pub fn gated_files(config_root: &Path) -> Vec<GatedFile> {
-    let project_dir = config_root.join(PROJECT_DIR);
     GatedFile::ALL
         .iter()
         .copied()
-        .filter(|file| project_dir.join(file.file_name()).exists())
+        .filter(|file| file.path_in(config_root).exists())
         .collect()
 }
 
@@ -609,11 +623,8 @@ fn from_store_names(names: &[String]) -> Vec<GatedFile> {
         .collect()
 }
 
-fn name_list<'a>(files: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let names: Vec<String> = files
-        .into_iter()
-        .map(|file| format!("{PROJECT_DIR}/{file}"))
-        .collect();
+fn name_list(files: &[GatedFile]) -> Option<String> {
+    let names: Vec<String> = files.iter().map(GatedFile::to_string).collect();
     match names.split_last()? {
         (last, []) => Some(last.clone()),
         (last, rest) => Some(format!("{} and {last}", rest.join(", "))),
@@ -657,6 +668,7 @@ mod tests {
     const PERMISSIONS_SOURCE: &str = "[bash]\n";
     const INIT_FILE: &str = ".maki/init.lua";
     const MCP_FILE: &str = ".maki/mcp.toml";
+    const SHARED_MCP_FILE: &str = ".mcp.json";
     const CONFIG_FILE: &str = ".maki/config.toml";
     const PERMISSIONS_FILE: &str = ".maki/permissions.toml";
     const INIT_NAME: &str = "init.lua";
@@ -710,6 +722,7 @@ mod tests {
     #[test_case(GatedFile::Permissions, "permissions.toml" ; "permissions")]
     #[test_case(GatedFile::InitLua, "init.lua" ; "init_lua")]
     #[test_case(GatedFile::Mcp, "mcp.toml" ; "mcp")]
+    #[test_case(GatedFile::SharedMcp, SHARED_MCP_FILE ; "shared_mcp")]
     fn gated_file_names_are_the_wire_format(file: GatedFile, expected: &str) {
         assert_eq!(file.file_name(), expected);
     }
@@ -1376,6 +1389,30 @@ mod tests {
         let again = answer_question(&storage, project_at(project.path()), ANSWER_UNUSED);
         assert!(again.config.is_trusted());
         assert!(again.asked.is_none(), "the widened answer must stick");
+    }
+
+    /// `.mcp.json` sits outside `.maki`, so both the search and the question
+    /// have to use its real place.
+    #[test]
+    fn a_shared_mcp_file_is_gated_at_the_project_root() {
+        let (_state, project, storage) = setup();
+        fs::remove_file(project.path().join(INIT_FILE)).unwrap();
+        fs::write(project.path().join(PROJECT_DIR).join(SHARED_MCP_FILE), "{}").unwrap();
+        assert_eq!(gated_files(project.path()), []);
+
+        fs::write(project.path().join(SHARED_MCP_FILE), "{}").unwrap();
+        let decision = resolve_recorded(&storage, project_at(project.path()));
+        let question = decision
+            .state
+            .unanswered()
+            .expect("the file is asked about");
+        assert_eq!(question.present, [GatedFile::SharedMcp]);
+        let ships = format!("ships {SHARED_MCP_FILE},");
+        assert!(
+            trust_question_lines(question)
+                .iter()
+                .any(|line| line.contains(&ships))
+        );
     }
 
     /// Maki writes `.maki/permissions.toml` itself the first time somebody

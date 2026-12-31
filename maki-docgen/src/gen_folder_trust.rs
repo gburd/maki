@@ -13,8 +13,8 @@ group = "Reference"
 
 # Folder Trust
 
-A project `.maki` directory can run code on your machine before you type
-anything. Maki loads none of it until you trust the folder."#;
+A project's `.maki` directory and its `.mcp.json` can run code on your machine
+before you type anything. Maki loads none of it until you trust the folder."#;
 
 const BODY: &str = r#"The first interactive start in an untrusted project draws a card before the
 main UI opens, listing the gated files it found. It takes three answers:
