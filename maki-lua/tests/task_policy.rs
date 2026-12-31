@@ -99,6 +99,10 @@ const PARTIAL_TEXT: &str = "half a transcript";
 /// Past the plugin's `DEFAULT_MAX_LINE_BYTES` of 500.
 const LONG_LINE_BYTES: usize = 600;
 const CANCELLED_ERR: &str = "cancelled";
+/// Mirrors `ToolView.TURNS_RESUME_LEAD`.
+const TURNS_RESUME_LEAD: &str = "To let it continue, call task with ";
+/// Mirrors `Runner.OUT_OF_TURNS`.
+const OUT_OF_TURNS: &str = "sub-agent ran out of turns (max_turns)";
 const SESSION_OPEN_ERR: &str = "session admission failed";
 const SAVE_ERR: &str = "disk full";
 const ASSIGNED_TIER: &str = "weak";
@@ -935,7 +939,7 @@ fn resume_input(id: &str) -> Value {
 
 /// The `task` call a reply tells the model to make, copied as is.
 fn offered_resume(reply: &str) -> Option<Value> {
-    let (_, hint) = [RESUME_LEAD, CUT_RESUME_LEAD]
+    let (_, hint) = [RESUME_LEAD, CUT_RESUME_LEAD, TURNS_RESUME_LEAD]
         .into_iter()
         .find_map(|lead| reply.split_once(lead))?;
     let call = Deserializer::from_str(hint)
@@ -947,7 +951,9 @@ fn offered_resume(reply: &str) -> Option<Value> {
 }
 
 fn shows_hint(text: &str) -> bool {
-    text.contains(RESUME_LEAD) || text.contains(CUT_RESUME_LEAD)
+    [RESUME_LEAD, CUT_RESUME_LEAD, TURNS_RESUME_LEAD]
+        .iter()
+        .any(|lead| text.contains(lead))
 }
 
 /// A failure leaves a checkpoint and tells the model how to resume it ahead
@@ -1888,6 +1894,52 @@ fn a_task_cut_by_the_end_of_its_chat_resumes_afterwards() {
         checkpoint_files(chat.id, LIVE_CALL_ID)
     );
     assert_resumes(&reg, &chat, resume_input(LIVE_CALL_ID));
+}
+
+/// The resume gets the same limit anew, so the one turn it takes to answer
+/// fits.
+#[test]
+fn a_task_out_of_turns_says_so_and_goes_on_when_resumed() {
+    let (reg, _host) = load_live_host();
+    let chat = Chat::live();
+    let (_trigger, run) = CancelToken::new();
+    let (mut ctx, mut events) = call_ctx(&reg, chat.id, &run, FIRST_CALL_ID);
+    ctx.provider = scripted(vec![Turn::Call(peek_call())]);
+    let mut input = task_input(LIVE_NAME, None);
+    input["max_turns"] = json!(1);
+
+    let (reply, failed) = done_text(&exec(&reg, TASK_TOOL, input, &ctx));
+
+    assert!(failed && reply.starts_with(TURNS_RESUME_LEAD), "{reply}");
+    assert_eq!(reply.lines().nth(1), Some(OUT_OF_TURNS));
+    let bodies = bodies_of(&mut events, FIRST_CALL_ID);
+    let [body] = bodies.as_slice() else {
+        panic!("one body per finished task: {bodies:?}");
+    };
+    assert!(body.ends_with(OUT_OF_TURNS) && !shows_hint(body), "{body}");
+    let resume = offered_resume(&reply).expect("running out of turns offers a resume");
+    assert_resumes(&reg, &chat, resume);
+}
+
+#[test]
+fn a_structured_result_from_the_last_turn_counts() {
+    let (reg, _host) = load_live_host();
+    let chat = Chat::live();
+    let (_trigger, run) = CancelToken::new();
+    let (mut ctx, _events) = call_ctx(&reg, chat.id, &run, FIRST_CALL_ID);
+    let answer: Value = serde_json::from_str(STRUCTURED_ANSWER).unwrap();
+    ctx.provider = scripted(vec![Turn::Call(ContentBlock::tool_use(
+        SUB_CALL_ID,
+        STRUCTURED_OUTPUT_TOOL,
+        answer,
+    ))]);
+    let mut input = task_input(LIVE_NAME, Some(answer_schema()));
+    input["max_turns"] = json!(1);
+
+    assert_eq!(
+        reply_text(exec(&reg, TASK_TOOL, input, &ctx)),
+        with_follow_up(FIRST_CALL_ID, STRUCTURED_ANSWER)
+    );
 }
 
 /// A killed process never closes its sessions, so a copy taken mid-run is all

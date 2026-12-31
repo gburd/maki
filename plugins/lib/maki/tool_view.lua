@@ -19,6 +19,7 @@ ToolView.__index = ToolView
 ToolView.RESUME_LEAD = "After the problem clears, call task with "
 -- The cut may be the user's own Esc, so the model has to wait for them.
 ToolView.CUT_RESUME_LEAD = "If the user asks to continue, call task with "
+ToolView.TURNS_RESUME_LEAD = "To let it continue, call task with "
 ToolView.FOLLOW_UP_LEAD = "[For follow-up work, call task with resume="
 ToolView.FOREGROUND_LEAD = "[Could not start in the background ("
 -- A subagent someone stopped on purpose (Esc in its tab, `/tasks`,
@@ -30,7 +31,9 @@ local function starts_with(text: string, lead: string): boolean
 end
 
 function ToolView.is_resume_hint(line: string): boolean
-  return starts_with(line, ToolView.RESUME_LEAD) or starts_with(line, ToolView.CUT_RESUME_LEAD)
+  return starts_with(line, ToolView.RESUME_LEAD)
+    or starts_with(line, ToolView.CUT_RESUME_LEAD)
+    or starts_with(line, ToolView.TURNS_RESUME_LEAD)
 end
 
 -- A finished task's reply names its id only through this note. A background

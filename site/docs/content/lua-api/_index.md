@@ -1858,6 +1858,8 @@ the fork can run. A fork of a chat in plan mode is in plan mode too.
     Default: the level [`provider.models`](/docs/configuration/#provider-models)
     sets for another `model_spec`, else the parent's.
   - `fast` (`boolean?`) use fast mode. Inherits parent setting if omitted.
+  - `max_turns` (`integer?`) model responses one `:prompt()` may take, at
+    least 1. Never goes above the parent's limit. Default: that limit.
 
 **Returns:** ([`Session?`](#maki-agent-Session), `string?`) Session handle, or `(nil, err)` on failure.
 
@@ -2028,8 +2030,9 @@ cut short after streaming some text returns both the error and
 the task that opened or prompted the session ended, `"session closed"` that
 `:close()` ended it, `"stopped by user"` that the user stopped it, and
 `"stopped by parent agent"` that the model stopped the background task it
-runs in. Once the session has ended, every later prompt returns the same
-error.
+runs in. `"turn limit reached"` means the subagent had more to do after its
+last allowed turn, and another prompt lets it go on. Once the session has
+ended, every later prompt returns the same error.
 
 **Example:**
 
@@ -10313,6 +10316,7 @@ ToolView.RESUME_LEAD = "After the problem clears, call task with "
 
 -- The cut may be the user's own Esc, so the model has to wait for them.
 ToolView.CUT_RESUME_LEAD = "If the user asks to continue, call task with "
+ToolView.TURNS_RESUME_LEAD = "To let it continue, call task with "
 ToolView.FOLLOW_UP_LEAD = "[For follow-up work, call task with resume="
 ToolView.FOREGROUND_LEAD = "[Could not start in the background ("
 

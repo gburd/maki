@@ -46,6 +46,9 @@ pub enum CutShort {
     /// A layer dropped every message, so nothing reached the model.
     #[error("an `agent.user_message` layer dropped the prompt")]
     Dropped,
+    /// The model still had work to do when it reached `max_turns`.
+    #[error("turn limit reached")]
+    MaxTurns,
 }
 
 /// The caller can drop the prompt mid-run, and then nobody else would set the
@@ -60,7 +63,8 @@ impl Drop for IdleOnDrop<'_> {
 
 /// Runs {input} and every run after it until the session answers. The answer
 /// is the last thing the model said in history. {caller} races every run and
-/// every wait.
+/// every wait. The runs share one `max_turns`, so messages and moved calls
+/// do not renew it.
 pub async fn run_turns(
     control: &Arc<SessionControl>,
     mailbox: &SessionMailbox,
@@ -76,13 +80,15 @@ pub async fn run_turns(
     };
     let mut prompt = Some(input);
     let mut notices = Vec::new();
+    let mut spent_turns = 0;
     loop {
         let opening = prompt.is_some();
         let turn = control.enter();
         let mut agent = host
             .agent()
             .with_cancel(turn.clone())
-            .with_interrupt_source(Arc::clone(control) as Arc<dyn InterruptSource>);
+            .with_interrupt_source(Arc::clone(control) as Arc<dyn InterruptSource>)
+            .with_spent_turns(spent_turns);
         let finished = race(caller, async {
             match prompt.take() {
                 Some(input) => agent.run(input).await,
@@ -93,6 +99,7 @@ pub async fn run_turns(
         // Right away, so an interrupt landing while the run is judged finds no
         // turn to cut and leaves alone what its calls kept running.
         control.set_activity(Activity::Waiting);
+        spent_turns += agent.num_turns();
         drop(agent);
         host.run_ended(finished.as_ref());
         let reason = finished.ok_or(CutShort::Cancelled)??;
@@ -105,11 +112,11 @@ pub async fn run_turns(
             DoneReason::Cancelled if turn.is_cancelled() => continue,
             DoneReason::Cancelled => return Err(CutShort::Cancelled),
             DoneReason::Dropped if opening => return Err(CutShort::Dropped),
+            DoneReason::MaxTurns => return Err(CutShort::MaxTurns),
             // A resume with nothing new leaves the last answer standing.
             DoneReason::Dropped
             | DoneReason::EndTurn
             | DoneReason::MaxTokens
-            | DoneReason::MaxTurns
             | DoneReason::MaxBudget
             | DoneReason::Compact => {}
         }
@@ -251,6 +258,7 @@ mod tests {
         provider: Arc<Scripted>,
         history: History,
         gauge: ContextGauge,
+        max_turns: Option<u32>,
         event_tx: EventSender,
         _events: UnboundedReceiver<Envelope>,
         /// One per run, in order, done as the run ends.
@@ -259,11 +267,13 @@ mod tests {
 
     impl TurnHost for Host {
         fn agent(&mut self) -> Agent<'_> {
+            let mut params = agent_params(
+                Arc::clone(&self.provider) as Arc<dyn Provider>,
+                Model::from_spec(MODEL_SPEC).unwrap(),
+            );
+            params.config.max_turns = self.max_turns;
             Agent::new(
-                agent_params(
-                    Arc::clone(&self.provider) as Arc<dyn Provider>,
-                    Model::from_spec(MODEL_SPEC).unwrap(),
-                ),
+                params,
                 AgentRunParams {
                     history: &mut self.history,
                     gauge: &mut self.gauge,
@@ -302,6 +312,7 @@ mod tests {
                 }),
                 history: History::new(Vec::new()),
                 gauge: ContextGauge::default(),
+                max_turns: None,
                 event_tx: EventSender::new(raw_tx, 0),
                 _events: events,
                 after_runs: VecDeque::new(),
@@ -455,6 +466,32 @@ mod tests {
             _ => panic!("expected at most the interrupt, got {message:?}"),
         }
         assert_eq!(texts(last(&h.host.history)), [SECOND]);
+    }
+
+    /// Each wake starts a new run, and none of them may renew the limit. The
+    /// message that found no turn left stays in history for the next prompt.
+    #[test_case(2, 2, false ; "the_last_turn_answers")]
+    #[test_case(1, 1, true  ; "no_turn_left_for_the_message")]
+    #[tokio::test]
+    async fn all_runs_of_a_prompt_share_its_turn_limit(
+        max_turns: u32,
+        requests: usize,
+        cut_short: bool,
+    ) {
+        let mut h = Harness::new(vec![Reply::Text(FIRST), Reply::Text(SECOND)]);
+        h.host.max_turns = Some(max_turns);
+        let control = Arc::clone(&h.control);
+        h.after_run(move || {
+            control
+                .send(input(NUDGE, InputSource::Plugin), Delivery::NextTurn)
+                .unwrap();
+        });
+
+        let result = h.run(None).await;
+
+        assert_eq!(matches!(result, Err(CutShort::MaxTurns)), cut_short);
+        assert_eq!(result.is_ok(), !cut_short);
+        assert_eq!(h.requests().len(), requests);
     }
 
     enum Ender {

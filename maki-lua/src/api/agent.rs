@@ -77,6 +77,7 @@ const NO_REGISTRY_ERR: &str = "tool registry not available";
 const TOOLS_ARRAY_ERR: &str = "tools must be an array";
 const FORK_CONFLICT_ERR: &str =
     "fork cannot be combined with checkpoint, tools or system: the chat brings its own";
+const MAX_TURNS_ERR: &str = "max_turns must be at least 1";
 const FORK_EMPTY_ERR: &str = "the session to fork has no messages yet";
 const FORK_NO_PROMPT_ERR: &str =
     "the session to fork has no system prompt until its first request, send it a message first";
@@ -1281,6 +1282,8 @@ async fn dispatch_child(
 ///     Default: the level [`provider.models`](/docs/configuration/#provider-models)
 ///     sets for another `model_spec`, else the parent's.
 ///   `fast` (boolean?) - use fast mode. Inherits parent setting if omitted.
+///   `max_turns` (integer?) - model responses one `:prompt()` may take, at
+///     least 1. Never goes above the parent's limit. Default: that limit.
 /// @return (Session?, string?) Session handle, or `(nil, err)` on failure.
 /// @example
 /// local tools = maki.agent.tools(ctx, { audience = "general_sub" })
@@ -1350,6 +1353,16 @@ async fn session(
     };
     let fast: Option<bool> = opts.opt("fast")?;
     let mcp_enabled: bool = opts.opt::<bool>("mcp")?.unwrap_or(false);
+
+    let max_turns = match opts.opt::<i64>("max_turns")? {
+        Some(turns) => Some(try_pair!(
+            u32::try_from(turns)
+                .ok()
+                .filter(|turns| *turns > 0)
+                .ok_or(MAX_TURNS_ERR)
+        )),
+        None => None,
+    };
 
     if fork.is_some() && (checkpoint.is_some() || tools_val.is_some() || system.is_some()) {
         return Ok(err_pair(FORK_CONFLICT_ERR));
@@ -1673,12 +1686,14 @@ async fn session(
     );
 
     let context: RunContextBuilder = Arc::new(move |_, _| Box::pin(ready(context.clone())));
+    let mut config = agent_ctx.config.clone();
+    config.max_turns = max_turns.into_iter().chain(config.max_turns).min();
 
     let state = RunState {
         params: AgentParams {
             provider,
             model,
-            config: agent_ctx.config.clone(),
+            config,
             tool_output_lines: maki_config::ToolOutputLines::default(),
             permissions: Arc::clone(&agent_ctx.permissions),
             session_id: agent_ctx.session_id.clone(),
@@ -2350,8 +2365,9 @@ pub(crate) fn delivery(opts: Option<&Table>) -> Delivery {
 /// the task that opened or prompted the session ended, `"session closed"` that
 /// `:close()` ended it, `"stopped by user"` that the user stopped it, and
 /// `"stopped by parent agent"` that the model stopped the background task it
-/// runs in. Once the session has ended, every later prompt returns the same
-/// error.
+/// runs in. `"turn limit reached"` means the subagent had more to do after its
+/// last allowed turn, and another prompt lets it go on. Once the session has
+/// ended, every later prompt returns the same error.
 /// @example
 /// local r, err = sess:prompt("What files are in this project?", {
 ///   on_event = function(ev)
@@ -5627,6 +5643,7 @@ mod tests {
     #[test_case("fork = id, tools = {}", FORK_CONFLICT_ERR ; "with_tools")]
     #[test_case("fork = id, system = 'be brief'", FORK_CONFLICT_ERR ; "with_system")]
     #[test_case("only = {}", ONLY_WITHOUT_FORK_ERR ; "only_without_fork")]
+    #[test_case("max_turns = 0", MAX_TURNS_ERR ; "no_turns")]
     #[test_case("fork = gone", NOT_LIVE_ERR ; "not_live")]
     #[test_case("fork = empty", FORK_EMPTY_ERR ; "no_messages")]
     #[test_case("fork = imported", FORK_NO_PROMPT_ERR ; "no_system_prompt_yet")]

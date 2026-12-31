@@ -350,7 +350,9 @@ local function run_task(input, ctx, token)
         follow_up = true
       else
         -- First, so the reply's last line is one the failure body shows.
-        local lead = ctx:cancelled() and ToolView.CUT_RESUME_LEAD or ToolView.RESUME_LEAD
+        local lead = ctx:cancelled() and ToolView.CUT_RESUME_LEAD
+          or out.reason == Runner.OUT_OF_TURNS and ToolView.TURNS_RESUME_LEAD
+          or ToolView.RESUME_LEAD
         out.llm_output = lead .. RESUME_CALL:format(id) .. "\n" .. out.llm_output
       end
     end

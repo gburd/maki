@@ -569,6 +569,18 @@ impl<'h> Agent<'h> {
         Ok(())
     }
 
+    /// Takes {spent} turns off the limit, for a run that carries on where
+    /// another one left off.
+    pub(crate) fn with_spent_turns(mut self, spent: u32) -> Self {
+        let max_turns = &mut self.config.max_turns;
+        *max_turns = max_turns.map(|max| max.saturating_sub(spent));
+        self
+    }
+
+    pub(crate) fn num_turns(&self) -> u32 {
+        self.num_turns
+    }
+
     fn turns_exhausted(&self) -> bool {
         self.config
             .max_turns

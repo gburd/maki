@@ -27,6 +27,8 @@ local NUDGE_SUMMARY =
 local ASSIGNED_MODEL_CONTEXT = "model `%s`, assigned to the %s tier: "
 -- How `:prompt()` words a stop: "stopped by user" or "stopped by parent agent".
 local HOST_STOP = "stopped by "
+-- How `:prompt()` says that `max_turns` cut the run.
+local HOST_TURN_LIMIT = "turn limit reached"
 local INTERRUPTED_FMT = "sub-agent interrupted: %s"
 local ERROR_FMT = "sub-agent error: %s"
 -- The reason keeps a line of its own, so the failure body can lift it out
@@ -38,7 +40,7 @@ local INVALID_INPUT_PREFIX =
 local TIERS = { strong = true, medium = true, weak = true }
 local INVALID_DEFAULT_TIER = 'plugins.task.default_tier: invalid model tier "%s" (expected: strong, medium, weak)'
 
-local Runner = {}
+local Runner = { OUT_OF_TURNS = "sub-agent ran out of turns (max_turns)" }
 
 local opts = maki.api.register_options({
   max_concurrent = { default = 8, min = 1, desc = "Max concurrently running subagents." },
@@ -106,6 +108,11 @@ local schema = {
       name = "output_schema",
       type = "object",
       description = "JSON Schema (object) the subagent's final result must match. When set, the result is returned as a validated JSON string.",
+    },
+    {
+      name = "max_turns",
+      type = "integer",
+      description = "Stop the subagent after this many model turns. You get its partial output and can resume it. Omit to use your own limit, if any.",
     },
   },
 }
@@ -251,6 +258,7 @@ function Runner.prepare(input, ctx)
       mcp = true,
       name = input.description,
       thinking = input.thinking,
+      max_turns = input.max_turns,
     },
     message = input.prompt .. (validator and STRUCTURED_OUTPUT_PROMPT_SUFFIX or ""),
     message_suffix = validator and STRUCTURED_OUTPUT_PROMPT_SUFFIX or "",
@@ -280,11 +288,16 @@ function Runner.run(sess, prepared, card)
     end
   end
 
-  if err then
+  local out_of_turns = err == HOST_TURN_LIMIT
+  -- The turns can run out right after the result came in, and then nothing is
+  -- missing.
+  if err and not (out_of_turns and capture and capture.value) then
     -- A stop is someone's choice, not the model's fault, so it names no model.
     local reason
     if err:sub(1, #HOST_STOP) == HOST_STOP then
       reason = ToolView.STOPPED_LEAD .. err:sub(#HOST_STOP + 1)
+    elseif out_of_turns then
+      reason = Runner.OUT_OF_TURNS
     else
       reason = (result and INTERRUPTED_FMT or ERROR_FMT):format(prepared.error_context .. err)
     end
@@ -302,7 +315,7 @@ function Runner.run(sess, prepared, card)
     return { llm_output = SUMMARY_MISSING_ERROR, is_error = true }
   end
   return { llm_output = capture and maki.json.encode(capture.value) or result.text, format = "markdown" },
-    Runner.live and result.stats or nil
+    Runner.live and result and result.stats or nil
 end
 
 return Runner

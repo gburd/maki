@@ -217,6 +217,7 @@ Ask the model to continue a subagent that failed or was interrupted, or to give 
 - A saved conversation can be resumed once, and only from the chat that started it. The resumed run gets a new id, which can be resumed in turn.
 - It survives restarts and is deleted after `plugins.task.keep_days`, 7 by default.
 - A subagent that was [stopped on purpose](/docs/background-tasks/#stop-a-task) cannot be resumed.
+- A subagent that reached the `max_turns` its task was given can be resumed too. It gets the same number of turns again.
 
 Before you quit or run `/reload` during a blocking task, press `Esc`. Otherwise the id does not reach the chat, and the model cannot find it later.
 
