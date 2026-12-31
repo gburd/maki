@@ -143,6 +143,8 @@ maki.setup({
 
 While a background subagent runs, the model can send it new facts or tell it to wrap up with `task_message`. The subagent reads the message after its current step.
 
+The other way, a background subagent can message its parent with `notify_parent`, for example to report a blocker or ask a question, and keep working. The parent reads it before its next model request, and an idle parent starts a turn for it. A foreground subagent gets an error, because its parent is waiting for the result.
+
 Inside `batch`, a `background = true` call cannot move by itself. Once only such calls are still running, the whole batch moves.
 
 The batch receipt gives each running subagent its own task id. Each subagent's result names that id, including the last one, which comes back in the batch result. The table shows what each id reaches:

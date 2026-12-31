@@ -21,7 +21,7 @@ use maki_agent::{
 use maki_config::ProjectConfig;
 use maki_lua::test_support::{BundledLoad, load_source_as_bundled, wait_next};
 use maki_lua::{Interaction, MoveOutcome, Permission, PluginHost, PluginPermissions, UiAction};
-use maki_providers::ContentBlock;
+use maki_providers::{ContentBlock, Message};
 use maki_storage::id::MakiId;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -49,6 +49,9 @@ const MOVER_FINAL: &str = "true: nil";
 const DEFAULT_SLOTS: u64 = 8;
 const MESSAGE_TOOL: &str = "task_message";
 const STOP_TOOL: &str = "task_stop";
+const NOTIFY_TOOL: &str = "notify_parent";
+const NOTIFY_SENT: &str = "Message sent. Carry on.";
+const NOT_IN_BACKGROUND: &str = "this subagent does not run in the background";
 const MESSAGE_CALL_ID: &str = "toolu_message";
 const MESSAGE: &str = "the user added an IOC, check it too";
 const QUEUED: &str = "Message queued for find the answer.";
@@ -508,6 +511,48 @@ fn a_message_reaches_a_running_background_task_at_its_next_turn() {
     parked.release.send(()).unwrap();
     assert_eq!(done_text(&host.task_done()), (RESULT.to_owned(), false));
     assert_refused(&host, chat.id, CALL_ID);
+}
+
+/// The way back: the parent wakes for the message and still gets the result.
+#[test]
+fn a_background_task_messages_its_parent_and_still_reports() {
+    let mut host = Host::task(Arc::new(ToolRegistry::new()));
+    let chat = Chat::live();
+    let parked = Parked::new(RESULT);
+    let (_run, run_token) = CancelToken::new();
+    let (mut ctx, _events) = call_ctx(&host.reg, chat.id, &run_token, CALL_ID);
+    ctx.provider = Arc::clone(&parked.provider);
+    let (mut subagent, _sub_events) = call_ctx(&host.reg, chat.id, &run_token, MESSAGE_CALL_ID);
+    subagent.task_id = Some(Arc::from(CALL_ID));
+    let notify = || {
+        done_text(&exec(
+            &host.reg,
+            NOTIFY_TOOL,
+            json!({ "message": MESSAGE }),
+            &subagent,
+        ))
+    };
+
+    let (refused, failed) = notify();
+    assert!(failed && refused.contains(NOT_IN_BACKGROUND), "{refused}");
+
+    assert!(exec(&host.reg, TASK_TOOL, task_input(), &ctx).backgrounded);
+    parked.wait_started();
+    assert_eq!(notify(), (NOTIFY_SENT.to_owned(), false));
+    assert!(chat.mailbox.claim_wake());
+    let notices = chat.mailbox.drain();
+    let texts: Vec<_> = notices
+        .iter()
+        .filter_map(Message::first_text_content)
+        .collect();
+    assert!(
+        matches!(texts[..], [text] if text.contains(CALL_ID) && text.contains(MESSAGE)),
+        "{texts:?}"
+    );
+    assert_eq!(chat.mailbox.unsettled(), [CALL_ID]);
+
+    parked.release.send(()).unwrap();
+    assert_eq!(done_text(&host.task_done()), (RESULT.to_owned(), false));
 }
 
 /// A task still waiting for a slot has opened its session but not prompted

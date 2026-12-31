@@ -27,9 +27,14 @@ const DATE_PLACEHOLDER: &str = "YYYY-MM-DD";
 const PERMISSION_LABEL: &str = "**Permission:**";
 const INERT_REACH: &str = "none";
 const UNDECLARED_REACH: &str = "undeclared";
+/// Main comes last, so its wording wins for a tool both audiences have.
+const DOCUMENTED_AUDIENCES: [ToolAudience; 2] = [ToolAudience::GENERAL_SUB, ToolAudience::MAIN];
 /// Tools a plugin registers only when one of its boolean options is on, as
 /// (plugin, option, tool).
-const OPTION_GATED_TOOLS: &[(&str, &str, &str)] = &[("task", "allow_background", "task_message")];
+const OPTION_GATED_TOOLS: &[(&str, &str, &str)] = &[
+    ("task", "allow_background", "task_message"),
+    ("task", "allow_background", "notify_parent"),
+];
 
 pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
     (
@@ -59,6 +64,7 @@ pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
             "task",
             "task_stop",
             "task_message",
+            "notify_parent",
             "todo_write",
             "memory",
             "skill",
@@ -294,20 +300,21 @@ pub fn generate() -> String {
         .set("{date}", "YYYY-MM-DD");
 
     let (registry, opt_in) = load_registry_with_builtins();
-    let defs = registry.definitions(
-        &vars,
-        &DescriptionContext {
-            filter: &ToolFilter::All,
-            audience: ToolAudience::MAIN,
-            workflow: false,
-            mcp: false,
-        },
-        false,
-    );
+    let defs = DOCUMENTED_AUDIENCES.map(|audience| {
+        registry.definitions(
+            &vars,
+            &DescriptionContext {
+                filter: &ToolFilter::All,
+                audience,
+                workflow: false,
+                mcp: false,
+            },
+            false,
+        )
+    });
     let def_map: HashMap<String, &Value> = defs
-        .as_array()
-        .expect("definitions should be an array")
         .iter()
+        .flat_map(|defs| defs.as_array().expect("definitions should be an array"))
         .filter_map(|t| {
             t.get("name")
                 .and_then(|n| n.as_str())

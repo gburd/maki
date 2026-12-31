@@ -7,7 +7,7 @@ group = "Reference"
 
 # Tools
 
-Maki ships with 23 built-in tools in this reference (22 on by default, 1 opt-in via plugin options). Tools marked **opt-in** are off until you enable them under `plugins` in [Configuration](/docs/configuration/).
+Maki ships with 24 built-in tools in this reference (23 on by default, 1 opt-in via plugin options). Tools marked **opt-in** are off until you enable them under `plugins` in [Configuration](/docs/configuration/).
 
 **Permission** is the [plugin permission](/docs/lua-api/#plugin-permissions) a tool declares. A plugin must hold it to [hook](/docs/hooks/#rules) the tool or to give the tool to a `maki.agent` session. A tool marked none reaches nothing past the conversation. A tool marked undeclared may reach anything, so it costs every permission except `agent` and `input`.
 
@@ -239,6 +239,17 @@ The call needs both id and message. Set interrupt only when it must act now: it 
 | `id` | string | yes | Task id, the &lt;id&gt; of the '(task &lt;id&gt;)' tag shown when the task moved to the background. A batch's id reaches every subagent in it |
 | `message` | string | yes | What the subagent should know or do |
 | `interrupt` | boolean | no | Cut the current step short |
+
+### `notify_parent` {#notify_parent}
+
+Message the agent that started you while you keep working. Only works when you run in the background.
+Use it for what changes the parent's next step now: a blocker, a question, a finding other work depends on. Not for progress, and not for your final result. An answer, if any, arrives as a message after your current step, so carry on without waiting.
+
+**Permission:** undeclared
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `message` | string | yes | What the parent should know, understandable without your context |
 
 ### `todo_write` {#todo_write}
 

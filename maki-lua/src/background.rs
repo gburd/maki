@@ -32,6 +32,8 @@ pub(crate) const NONE_RUNNING: &str = "none running";
 pub(crate) const NO_RUNNING_TASK: &str = "no running background task";
 pub(crate) const NO_RUNNING_SUBAGENT: &str = "no running background subagent with id";
 const RUNNING_LIST: &str = "running:";
+pub(crate) const NO_BACKGROUND_PARENT: &str = "this subagent does not run in the background, so its parent only reads the final result: put the message there";
+const FROM_SUBAGENT: &str = "sent a message and is still running";
 pub(crate) const RUN_ENDED: &str = "the run this call reports to has ended";
 const TASK_EVENT_RUN_ID: u64 = 0;
 
@@ -439,6 +441,24 @@ impl BackgroundTasks {
             return Err(subagent_not_found(&self.locked(), asker, id));
         }
         Ok(names)
+    }
+
+    /// Sends the agent that moved subagent `id` a message while the subagent
+    /// keeps running. It answers no receipt, so the result is still due.
+    pub(crate) fn notify_parent(&self, chat: MakiId, id: &str, text: &str) -> Result<(), String> {
+        let (mailbox, name) = self
+            .locked()
+            .iter()
+            .find(|e| e.is(chat, id) && e.stopped.is_none() && e.live_session().is_some())
+            .and_then(|e| Some((e.mailbox.clone()?, e.info.name.clone())))
+            .ok_or(NO_BACKGROUND_PARENT)?;
+        SessionMailbox::notify(
+            mailbox.session_id(),
+            format!("Subagent {id} ({name}) {FROM_SUBAGENT}:\n\n{text}"),
+            Some(&format!("{name}: {text}")),
+            true,
+        )
+        .map_err(|error| error.to_string())
     }
 
     pub(crate) fn remove(&self, chat: MakiId, id: &str) {
@@ -1329,6 +1349,36 @@ pub(crate) mod tests {
         for (name, control) in [NESTED_ID, OTHER_NESTED_ID].iter().zip(&controls) {
             let sent = want.contains(name).then(|| MESSAGE.to_owned());
             assert_eq!(control.texts(), Vec::from_iter(sent));
+        }
+    }
+
+    /// A subagent knows only its chat and its own id. The message must not
+    /// settle the call, whose result is still due.
+    #[test_case(NESTED_ID, true ; "a_live_subagent")]
+    #[test_case(OTHER_NESTED_ID, false ; "an_ended_subagent")]
+    #[test_case(CALL_ID, false ; "a_call_without_a_session")]
+    #[test_case(UNKNOWN_CALL_ID, false ; "a_foreground_subagent")]
+    fn notify_parent_wakes_the_run_that_moved_a_live_subagent(id: &str, sent: bool) {
+        let chat = MakiId::generate();
+        let (mailbox, _seed) = live(chat);
+        let (registry, [_, ended]) = registry_with_nested(chat);
+        ended.end(EndReason::Closed);
+
+        let notified = registry.notify_parent(chat, id, MESSAGE);
+
+        assert_eq!(mailbox.claim_wake(), sent);
+        assert_eq!(mailbox.unsettled(), [CALL_ID]);
+        let notices = mailbox.drain();
+        if sent {
+            assert_eq!(notified, Ok(()));
+            let [notice] = &notices[..] else {
+                panic!("one message, got {}", notices.len());
+            };
+            let text = notice.first_text_content().unwrap_or_default();
+            assert!(text.contains(id) && text.ends_with(MESSAGE), "{text}");
+        } else {
+            assert_eq!(notified, Err(NO_BACKGROUND_PARENT.to_owned()));
+            assert!(notices.is_empty());
         }
     }
 

@@ -16,7 +16,7 @@ use crate::api::util::command::{TaskRequest, UiAction, ui_json_roundtrip};
 use crate::api::util::convert::TableExt;
 use crate::api::util::ctx::LuaCtx;
 use crate::api::util::pair::{Pair, err_pair, try_pair};
-use crate::background::BackgroundTasks;
+use crate::background::{BackgroundTasks, NO_BACKGROUND_PARENT};
 use crate::plugin_permissions::PluginPermissions;
 use crate::runtime::{CANCEL_ABANDON_AFTER, is_user_action};
 
@@ -223,6 +223,33 @@ async fn send(
     Ok((Some(sent), None))
 }
 
+/// Messages the agent that moved the calling subagent to the background, the
+/// way the `notify_parent` tool does. The parent reads it before its next
+/// model request, and an idle parent starts a turn for it. The subagent keeps
+/// running and its result is still due.
+///
+/// Only a subagent in the background can send one. The parent of any other
+/// waits for its result and reads nothing before that.
+///
+/// @param ctx LuaCtx The tool handler's ctx, from a call the subagent made.
+/// @param text string The message.
+/// @return (boolean|nil, string|nil) true once queued, or nil and an error.
+/// @example
+/// local ok, err = maki.task.notify_parent(ctx, input.message)
+/// if not ok then return { llm_output = err, is_error = true } end
+#[lua_fn]
+fn notify_parent(lua: &Lua, ctx: UserDataRef<LuaCtx>, text: String) -> LuaResult<Pair<bool>> {
+    let agent = try_pair!(
+        ctx.agent()
+            .ok_or_else(|| ctx.cap_err("maki.task.notify_parent"))
+    );
+    let (Some(chat), Some(id)) = (&agent.session_id, &agent.task_id) else {
+        return Ok(err_pair(NO_BACKGROUND_PARENT));
+    };
+    try_pair!(BackgroundTasks::of(lua).notify_parent(chat.id(), id, &text));
+    Ok((Some(true), None))
+}
+
 /// Reads the transcript of a background subagent that the calling agent
 /// moved, oldest first, while it works. The messages have the shape
 /// `maki.session.messages` returns. It takes the ids `send(ctx, id)` takes,
@@ -268,7 +295,7 @@ lua_table! {
         tx: Option<UnboundedSender<UiAction>>,
         perms: &PluginPermissions,
     ),
-    DOCS [list(tx), focus(tx), remove(perms, tx), stop(tx), send, messages(perms)]
+    DOCS [list(tx), focus(tx), remove(perms, tx), stop(tx), send, notify_parent, messages(perms)]
 }
 
 #[cfg(test)]

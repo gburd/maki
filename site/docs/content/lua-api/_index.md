@@ -6500,6 +6500,36 @@ return "Message queued for " .. sent.name .. "."
 
 ---
 
+### `maki.task.notify_parent()` {#maki-task-notify_parent}
+
+```lua
+maki.task.notify_parent({ctx}, {text})
+```
+
+Messages the agent that moved the calling subagent to the background, the
+way the `notify_parent` tool does. The parent reads it before its next
+model request, and an idle parent starts a turn for it. The subagent keeps
+running and its result is still due.
+
+Only a subagent in the background can send one. The parent of any other
+waits for its result and reads nothing before that.
+
+**Parameters:**
+
+- `{ctx}` (`LuaCtx`) The tool handler's ctx, from a call the subagent made.
+- `{text}` (`string`) The message.
+
+**Returns:** (`boolean|nil`, `string|nil`) true once queued, or nil and an error.
+
+**Example:**
+
+```lua
+local ok, err = maki.task.notify_parent(ctx, input.message)
+if not ok then return { llm_output = err, is_error = true } end
+```
+
+---
+
 ### `maki.task.messages()` {#maki-task-messages}
 
 ```lua

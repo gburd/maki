@@ -179,6 +179,7 @@ declare maki: {
     remove: @checked (id: string) -> (boolean?, string?),
     stop: @checked (id: any, opts: any) -> (any, string?),
     send: @checked (ctx: any, id: string, text: string, opts: any) -> (any, string?),
+    notify_parent: @checked (ctx: any, text: string) -> (boolean?, string?),
     messages: @checked (ctx: any, id: string, opts: any) -> (any, string?),
   },
   text: {

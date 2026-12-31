@@ -77,6 +77,7 @@ return {
   ["maki.task.focus"] = true,
   ["maki.task.list"] = true,
   ["maki.task.messages"] = true,
+  ["maki.task.notify_parent"] = true,
   ["maki.task.remove"] = true,
   ["maki.task.send"] = true,
   ["maki.task.stop"] = true,
