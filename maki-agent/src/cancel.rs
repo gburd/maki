@@ -19,13 +19,15 @@ struct Shared {
 }
 
 impl Shared {
+    /// Waiters wake last. One that wakes on a parent may go on to use a child,
+    /// and must find it cancelled too.
     fn fire(&self) {
         self.cancelled.store(true, Ordering::Release);
-        self.event.notify_waiters();
         let children = std::mem::take(&mut *self.children());
         for child in children.iter().filter_map(Weak::upgrade) {
             child.fire();
         }
+        self.event.notify_waiters();
     }
 
     fn children(&self) -> MutexGuard<'_, Vec<Weak<Shared>>> {
@@ -299,6 +301,9 @@ impl<K: Eq + std::hash::Hash> CancelMap<K> {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+    use std::task::{Context, Wake, Waker};
+
     use test_case::test_case;
 
     use super::*;
@@ -319,6 +324,39 @@ mod tests {
         parent_trigger.cancel();
         child_token.cancelled().await;
         assert!(child_token.is_cancelled());
+    }
+
+    struct SeenOnWake {
+        child: CancelToken,
+        cancelled: AtomicBool,
+    }
+
+    impl Wake for SeenOnWake {
+        fn wake(self: Arc<Self>) {
+            self.cancelled
+                .store(self.child.is_cancelled(), Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn a_waiter_on_the_parent_wakes_to_a_cancelled_child() {
+        let (parent_trigger, parent) = CancelToken::new();
+        let (_child_trigger, child) = parent.child();
+        let seen = Arc::new(SeenOnWake {
+            child,
+            cancelled: AtomicBool::new(false),
+        });
+        let waker = Waker::from(Arc::clone(&seen));
+        let mut waiting = pin!(parent.cancelled());
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+
+        parent_trigger.cancel();
+        assert!(seen.cancelled.load(Ordering::Acquire));
     }
 
     #[tokio::test]
