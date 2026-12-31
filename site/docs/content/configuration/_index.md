@@ -168,6 +168,8 @@ With 0 you see only the header. The read, index and list tools default to 0, bec
 | `max_retries` | u32 | `5` | - | Max retries on a failed connection, and on a rate limit without a Retry-After header. 0 never retries either |
 | `max_timeout_retries` | u32 | `10` | - | Max retries on stream timeouts |
 
+When these retries run out, the turn fails and the session waits for you. To let long unattended work go on by itself, set `plugins.auto_continue.max_attempts`. Maki then waits, and prompts the session to continue where it stopped. Sending a message during the wait cancels it. A turn that finishes starts the count again. Errors that a wait cannot fix, such as a rejected login or a spent quota, still stop the session. This works in the TUI only.
+
 `allowed_models` and `excluded_models` apply everywhere a model can be picked, subagents included. `*` also matches `/`, so `opencode/*` covers nested model ids. A project list replaces the global one, and `{}` clears it.
 
 ### `provider.models`
@@ -322,6 +324,13 @@ maki.setup({
 ```
 
 When you turn a plugin off, one of your own plugins can take its tool name. Permission rules are keyed by that name, so your tool inherits the built-in rules for names such as `bash` and `write`, and any "always allow" you saved. Maki warns you at load.
+
+### `plugins.auto_continue`
+
+| Field | Type | Default | Min | Description |
+|-------|------|---------|-----|-------------|
+| `delay_secs` | integer | `30` | 1 | Seconds to wait before the first attempt. Each further attempt waits twice as long, up to 15 minutes. |
+| `max_attempts` | integer | `0` | 0 | Times in a row to continue a session whose turn failed on a temporary error, such as a rate limit, a timeout or a lost connection. 0 turns it off. |
 
 ### `plugins.bash`
 

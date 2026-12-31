@@ -91,6 +91,7 @@ pub enum HostEvent<'a> {
     },
     TurnError {
         message: &'a str,
+        retryable: bool,
     },
     PlanReady {
         path: &'a str,
@@ -258,7 +259,7 @@ impl HostEventKind {
                     "num_turns",
                 ],
             ),
-            Self::TurnError => (&[], &["message"]),
+            Self::TurnError => (&[], &["message", "retryable"]),
             Self::PlanReady => (&[], &["path"]),
             Self::SessionReset => (&[], &[]),
             Self::SessionEnd => (&[], &["reason", "deadline_ms"]),
@@ -390,7 +391,12 @@ pub fn host_event_for<'a>(
                 num_turns: *num_turns,
             })
         }
-        AgentEvent::Error { message, .. } if in_turn => Some(HostEvent::TurnError { message }),
+        AgentEvent::Error {
+            message, retryable, ..
+        } if in_turn => Some(HostEvent::TurnError {
+            message,
+            retryable: *retryable,
+        }),
         _ => None,
     }
 }
@@ -419,7 +425,7 @@ mod tests {
         CallRecord, RunTotals, SessionMailbox, ToolDoneEvent, ToolOutput, ToolStartEvent,
         TurnCompleteEvent,
     };
-    use maki_providers::{ContentBlock, Message, Role};
+    use maki_providers::{AgentError, ContentBlock, Message, Role};
     use maki_storage::id::MakiId;
     use serde_json::json;
     use test_case::test_case;
@@ -510,6 +516,7 @@ mod tests {
         AgentEvent::Error {
             message: "boom".into(),
             auth: false,
+            retryable: false,
             totals: RunTotals::default(),
         }
     }
@@ -607,6 +614,14 @@ mod tests {
         }
     }
 
+    #[test_case(503, true ; "overloaded")]
+    #[test_case(400, false ; "bad_request")]
+    fn turn_error_says_whether_a_wait_can_help(status: u16, retryable: bool) {
+        let error = AgentError::api(status, SAMPLE_TEXT);
+        let (_, data) = fired(&AgentEvent::error(&error, RunTotals::default())).unwrap();
+        assert_eq!(data["retryable"], retryable);
+    }
+
     const SAMPLE_TEXT: &str = "some text";
 
     /// A message the model could actually return, so a fixture never pins a
@@ -676,6 +691,7 @@ mod tests {
             },
             HostEventKind::TurnError => HostEvent::TurnError {
                 message: SAMPLE_TEXT,
+                retryable: true,
             },
             HostEventKind::PlanReady => HostEvent::PlanReady { path: SAMPLE_TEXT },
             HostEventKind::SessionReset => HostEvent::SessionReset {},

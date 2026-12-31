@@ -753,6 +753,7 @@ mod tests {
                 AgentEvent::Error {
                     message: COMPACTION_FAILED.into(),
                     auth: false,
+                    retryable: false,
                     totals: RunTotals::default(),
                 },
             ],
@@ -833,6 +834,7 @@ mod tests {
         let error = AgentEvent::Error {
             message: ERROR_MESSAGE.into(),
             auth: false,
+            retryable: false,
             totals: RunTotals::default(),
         };
         assert!(!totals.fold(&error, None));

@@ -475,6 +475,17 @@ All fields are optional. A typo in a field name is an error at startup.
     write_tool_output_section(&mut out);
     write_section(&mut out, "agent", AgentConfig::FIELDS);
     write_section(&mut out, "provider", ProviderConfig::FIELDS);
+    writeln!(
+        out,
+        "When these retries run out, the turn fails and the session waits for \
+         you. To let long unattended work go on by itself, set \
+         `plugins.auto_continue.max_attempts`. Maki then waits, and prompts \
+         the session to continue where it stopped. Sending a message during \
+         the wait cancels it. A turn that finishes starts the count again. \
+         Errors that a wait cannot fix, such as a rejected login or a spent \
+         quota, still stop the session. This works in the TUI only.\n"
+    )
+    .unwrap();
     write_model_filter(&mut out);
     write_provider_models_section(&mut out);
     write_section(&mut out, "storage", StorageConfig::FIELDS);

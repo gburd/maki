@@ -934,7 +934,9 @@ left. `"FileIndexReady"` and `"ModeChanged"` have none.
   `cache_creation_input_tokens`, where `input_tokens` leaves out cached
   tokens. Also `data.context_size`, `data.context_window` and
   `data.num_turns`, the number of model round trips.
-- `"TurnError"`: `data.message`, the error text.
+- `"TurnError"`: `data.message`, the error text. `data.retryable` is true
+  when the same request may succeed later, as after a rate limit, a timeout
+  or a lost connection. Maki has already used up its own retries by then.
 - `"TurnComplete"`: after each model response, before its tool calls run.
   `data.message` is the response, shaped like a
   [`maki.session.messages`](#maki-session-messages) entry. `data.usage` has

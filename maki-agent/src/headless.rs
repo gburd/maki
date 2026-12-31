@@ -2174,6 +2174,7 @@ mod tests {
             let _ = event_tx.send(AgentEvent::Error {
                 message: PROVIDER_ERROR.into(),
                 auth: false,
+                retryable: false,
                 totals: RunTotals::default(),
             });
             Some(track)

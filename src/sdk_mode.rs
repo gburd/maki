@@ -1955,6 +1955,7 @@ mod tests {
             .send(AgentEvent::Error {
                 message: PUMP_ERROR.into(),
                 auth: false,
+                retryable: false,
                 totals: RunTotals::default(),
             })
             .unwrap();
@@ -2032,6 +2033,7 @@ mod tests {
             AgentEvent::Error {
                 message: COMPACTION_FAILED.into(),
                 auth: false,
+                retryable: false,
                 totals: spent,
             }
         } else {
@@ -2640,6 +2642,7 @@ mod tests {
             AgentEvent::Error {
                 message: PUMP_ERROR.into(),
                 auth: false,
+                retryable: false,
                 totals: run,
             }
         } else {

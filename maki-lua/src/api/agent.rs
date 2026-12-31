@@ -2019,6 +2019,7 @@ fn cancelled_run() -> AgentEvent {
     AgentEvent::Error {
         message: CANCELLED_MSG.to_owned(),
         auth: false,
+        retryable: false,
         totals: RunTotals::default(),
     }
 }
@@ -3719,6 +3720,7 @@ mod tests {
             AgentEvent::Error {
                 message: IGNORED_ERROR.into(),
                 auth: false,
+                retryable: false,
                 totals: RunTotals::default(),
             },
             AgentEvent::Done {
@@ -4084,7 +4086,7 @@ mod tests {
         assert!(
             matches!(
                 events.as_slice(),
-                [AgentEvent::Error { message, auth: false, totals }, AgentEvent::StreamClosed]
+                [AgentEvent::Error { message, auth: false, retryable: false, totals }, AgentEvent::StreamClosed]
                     if message == CANCELLED_MSG && totals.usage == DONE_USAGE
             ),
             "{:?}",

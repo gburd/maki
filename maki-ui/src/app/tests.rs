@@ -2514,6 +2514,7 @@ fn agent_error(message: impl Into<String>) -> AgentEvent {
     AgentEvent::Error {
         message: message.into(),
         auth: false,
+        retryable: false,
         totals: RunTotals::default(),
     }
 }
@@ -2930,6 +2931,7 @@ fn an_error_the_prompt_already_showed_is_not_repeated(prompt_error: String) {
         AgentEvent::Error {
             message: prompt_error.clone(),
             auth: false,
+            retryable: false,
             totals: RunTotals::default(),
         },
     );

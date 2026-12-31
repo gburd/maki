@@ -1378,6 +1378,7 @@ fn start_event_pump(
                     message,
                     auth,
                     totals,
+                    ..
                 } => {
                     // A turn that dies on a provider 500 never reaches `Done`,
                     // and the pump lives as long as the session, so without this the
@@ -2411,6 +2412,7 @@ mod tests {
             AgentEvent::Error {
                 message: TURN_ERROR.to_owned(),
                 auth: false,
+                retryable: false,
                 totals: ledger,
             }
         } else {
@@ -2485,6 +2487,7 @@ mod tests {
                 .send(AgentEvent::Error {
                     message: TURN_ERROR.to_owned(),
                     auth: false,
+                    retryable: false,
                     totals: RunTotals::default(),
                 })
                 .unwrap();
@@ -2576,6 +2579,7 @@ mod tests {
                 .send(AgentEvent::Error {
                     message: TURN_ERROR.to_owned(),
                     auth,
+                    retryable: false,
                     totals: RunTotals::default(),
                 })
                 .unwrap();
@@ -2595,7 +2599,7 @@ mod tests {
     /// provider error has to let go of it just like a turn that finished.
     #[test_case(None, true ; "a_live_turn_shows_the_file_its_tool_call_named")]
     #[test_case(Some(done_event()), false ; "a_finished_turn_releases_its_tool_inputs")]
-    #[test_case(Some(AgentEvent::Error { message: TURN_ERROR.to_owned(), auth: false, totals: RunTotals::default() }), false ; "a_failed_turn_releases_its_tool_inputs")]
+    #[test_case(Some(AgentEvent::Error { message: TURN_ERROR.to_owned(), auth: false, retryable: false, totals: RunTotals::default() }), false ; "a_failed_turn_releases_its_tool_inputs")]
     #[tokio::test]
     async fn a_terminal_event_releases_the_turns_tool_inputs(
         terminal: Option<AgentEvent>,
@@ -2725,6 +2729,7 @@ mod tests {
             AgentEvent::Error {
                 message: TURN_ERROR.to_owned(),
                 auth: false,
+                retryable: false,
                 totals: ledger,
             }
         } else {

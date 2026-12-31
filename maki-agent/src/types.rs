@@ -852,6 +852,9 @@ pub enum AgentEvent {
         message: String,
         /// The provider rejected the credentials, so a re-login is what fixes it.
         auth: bool,
+        /// The same request may succeed later. The agent has already spent its
+        /// own retries on it.
+        retryable: bool,
         /// What the run spent before it failed, the same bill a `Done` carries,
         /// so a frontend settles either ending alike. Empty when no run started.
         #[serde(flatten)]
@@ -939,6 +942,7 @@ impl AgentEvent {
         Self::Error {
             message: error.user_message(),
             auth: error.is_auth_error(),
+            retryable: error.backoff_kind().is_some(),
             totals,
         }
     }
