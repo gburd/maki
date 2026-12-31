@@ -165,8 +165,6 @@ fn builtins_host_with(config: &PluginsConfig) -> (Arc<ToolRegistry>, PluginHost)
     (reg, host)
 }
 
-const REBASE_ROOT: &str = "/work/tree";
-
 #[test_case::test_case("read", json!({"path": "a.rs", "offset": 1, "limit": 0}), "path", Some("/work/tree/a.rs") ; "relative")]
 #[test_case::test_case("read", json!({"file_path": "a.rs", "offset": 1, "limit": 0}), "path", Some("/work/tree/a.rs") ; "aliased")]
 #[test_case::test_case("write", json!({"path": "a.rs", "content": ""}), "path", Some("/work/tree/a.rs") ; "mutable_path_is_the_default")]
@@ -181,6 +179,8 @@ fn a_tool_path_is_rebased_on_the_root(
     field: &str,
     expected: Option<&str>,
 ) {
+    const REBASE_ROOT: &str = "/work/tree";
+
     let (reg, _host) = builtins_host();
     let tool = &reg.get(tool).unwrap().tool;
     let rebased = tool.rebase(&input, Path::new(REBASE_ROOT));
