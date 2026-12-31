@@ -3320,6 +3320,7 @@ mod tests {
         use std::sync::Arc;
 
         use maki_cedar::CedarEngine;
+        use test_case::test_case;
 
         use super::super::{CedarBackend, PermissionCheck, PermissionManager};
         use super::mgr_with;
@@ -3327,6 +3328,7 @@ mod tests {
         use std::path::PathBuf;
 
         const ALLOW_GIT: &str = r#"permit(principal, action, resource == Tool::"bash") when { context.scope like "git *" };"#;
+        const ALLOW_RM: &str = r#"permit(principal, action, resource == Tool::"bash") when { context.scope like "rm *" };"#;
         const FORBID_RM: &str = r#"forbid(principal, action, resource == Tool::"bash") when { context.scope like "rm *" };"#;
 
         fn cedar_mgr(policies: &str) -> PermissionManager {
@@ -3351,6 +3353,24 @@ mod tests {
                 mgr.check(&ToolKey::native("bash"), "rm -rf /", None),
                 PermissionCheck::Denied(_)
             ));
+        }
+
+        #[test_case(FORBID_RM, true ; "forbid_denies_the_line")]
+        #[test_case(ALLOW_RM, false ; "permit_does_not_allow_the_line")]
+        fn cedar_on_a_deny_scope(policies: &str, is_denied: bool) {
+            let check = cedar_mgr(policies).check_inner(
+                &ToolKey::native("bash"),
+                &["for f in x; do rm $f; done"],
+                &["rm $f"],
+                false,
+                None,
+                None,
+            );
+            assert_eq!(matches!(check, PermissionCheck::Denied(_)), is_denied);
+            assert_eq!(
+                matches!(check, PermissionCheck::NeedsPrompt { .. }),
+                !is_denied
+            );
         }
 
         #[test]
