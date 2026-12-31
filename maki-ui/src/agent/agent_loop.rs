@@ -319,6 +319,7 @@ impl AgentLoop {
                 permissions: Arc::clone(&self.seed.permissions),
                 session_id: Some(self.seed.session_id.clone()),
                 background_for: BackgroundFor::None,
+                root: None,
                 task_id: None,
                 mailbox: Some(self.mailbox.clone()),
                 timeouts: self.seed.timeouts,

@@ -223,6 +223,7 @@ pub(crate) struct ToolMeta {
     pub(crate) audience: ToolAudience,
     pub(crate) kind: Option<Arc<str>>,
     pub(crate) mutable_path_field: Option<Arc<str>>,
+    pub(crate) path_field: Option<Arc<str>>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) start_annotation: Option<StartAnnotation>,
     pub(crate) examples: Option<Value>,
@@ -369,6 +370,20 @@ impl Tool for LuaTool {
                 prompted: p.scopes.is_some(),
             },
         })
+    }
+
+    /// Works on the validated input, where an alias already has its real name
+    /// and only an optional path can still be missing. That one becomes `root`.
+    fn rebase(&self, input: &Value, root: &Path) -> Option<Value> {
+        let field = self.meta.path_field.as_deref()?;
+        let mut input = validate(self.meta.schema, input.clone()).ok()?;
+        let path = match input.get(field).and_then(Value::as_str) {
+            Some(path) if path.starts_with('~') => return None,
+            Some(path) => root.join(path),
+            None => root.to_path_buf(),
+        };
+        input[field] = Value::String(path.to_string_lossy().into_owned());
+        Some(input)
     }
 
     fn parse(&self, input: &Value) -> Result<Box<dyn ToolInvocation>, ParseError> {
@@ -816,6 +831,7 @@ fn register_prompt(
 ///   permission_scopes (string|function) Field name in schema (string) or `function(input)` returning a list of path scopes that need write permission. Declaring it is what puts the tool in front of the permission prompt, and it requires `permission`.
 ///   permission      (string|table) The capability the tool reaches: "fs_read", "fs_write", "net", "run", or "env". Your plugin must hold it, and so must any plugin that pre-approves the tool, hooks it, or hands it to a session. Without `permission_scopes` the tool never prompts, the right declaration for read-only tools. Pass `{}` when the handler calls no guarded `maki` function and no other tool. Such a tool needs no grant and is free to hand to a session. It cannot have `permission_scopes` or `mutable_path`, and older maki versions refuse it, so set `min_maki_version`. Leaving `permission` out costs those plugins every permission except `agent` and `input`.
 ///   mutable_path    (string)   Schema field name (type: string) for the primary path the tool writes. Required with `permission = "fs_write"`. Declaring it is what gets the tool, from the dispatcher and never from the handler: serialization of concurrent calls on that file, the stale-read rejection, the plan-mode block, and the permission boundary check.
+///   path_field      (string)   Schema field name (type: string) for the file or directory the tool works on. An agent with its own directory has a relative path there resolved against it, and an optional path left out becomes that directory. Default: `mutable_path`.
 ///   start_annotation (string|table) Schema field used to annotate the start header with a count (string) or timeout (`{ field, kind="timeout" }`).
 ///   needs_background (boolean) Offer the tool only to a model that can move a call to the background itself: the main agent of a session where background tasks are on. Default: false. A schema property can set the same key to hide just that (optional) parameter. The choice is made when the session's tool list is built, and a call that names a hidden parameter still validates.
 /// @return
@@ -877,6 +893,8 @@ fn register_tool(
         ));
     }
     let mutable_path_field = require_schema_field(&spec, "mutable_path", &schema_val)?;
+    let path_field = require_schema_field(&spec, "path_field", &schema_val)?
+        .or_else(|| mutable_path_field.clone());
     let permission = parse_tool_permission(lua, &spec, &name, &schema_val, reach.permissions())?;
     if mutable_path_field.is_some() && matches!(permission, Some(DeclaredReach::Inert)) {
         return Err(mlua::Error::runtime(format!(
@@ -938,6 +956,7 @@ fn register_tool(
                 audience,
                 kind,
                 mutable_path_field,
+                path_field,
                 timeout,
                 start_annotation,
                 examples,
@@ -2322,6 +2341,7 @@ mod tests {
                 audience: ToolAudience::default(),
                 kind: None,
                 mutable_path_field: None,
+                path_field: None,
                 timeout: Some(Duration::from_secs(60)),
                 start_annotation: None,
                 examples: None,

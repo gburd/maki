@@ -144,6 +144,7 @@ maki.api.register_prompt_hint({
 
 maki.api.register_tool({
   name = "index",
+  path_field = "path",
   permission = "fs_read",
   kind = "read",
   description = [[

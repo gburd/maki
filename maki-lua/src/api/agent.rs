@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::ready;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use maki_agent::agent::{LoadedInstructions, base_tools, live_snapshot, told_mode, tool_dispatch};
 use maki_agent::cancel::{CancelMap, CancelSlot, CancelToken};
 use maki_agent::permissions::{PermissionAnswer, TaggedAnswer};
+use maki_agent::template::env_vars_in;
 use maki_agent::tools::interpreter_bridge;
 use maki_agent::tools::registry::ToolRegistry;
 use maki_agent::tools::schema::{normalize_properties, sanitize_tool_input_schema};
@@ -78,6 +80,7 @@ const TOOLS_ARRAY_ERR: &str = "tools must be an array";
 const FORK_CONFLICT_ERR: &str =
     "fork cannot be combined with checkpoint, tools or system: the chat brings its own";
 const MAX_TURNS_ERR: &str = "max_turns must be at least 1";
+const CWD_ERR: &str = "cwd is not a directory";
 const FORK_EMPTY_ERR: &str = "the session to fork has no messages yet";
 const FORK_NO_PROMPT_ERR: &str =
     "the session to fork has no system prompt until its first request, send it a message first";
@@ -230,6 +233,16 @@ fn fork_may_run(name: &str, audience: ToolAudience, only: Option<&[String]>) -> 
             .is_some_and(|entry| entry.tool.audience().contains(audience))
 }
 
+/// Must exist up front: a missing one would only surface later, as a confusing
+/// failure in whichever tool ran first.
+fn run_root(cwd: String) -> Result<Arc<Path>, String> {
+    let root = make_absolute(&cwd)?;
+    if !root.is_dir() {
+        return Err(format!("{CWD_ERR}: {cwd}"));
+    }
+    Ok(Arc::from(root))
+}
+
 /// Base definitions only: the session injects MCP definitions per request,
 /// so baking them into a tools array would freeze the catalog. A session
 /// opened from Lua is a subagent's, and a subagent never moves a call itself,
@@ -249,7 +262,7 @@ fn base_definitions(
         mcp: mcp && agent.mcp.is_some(),
     };
     ToolRegistry::global().definitions_with_background(
-        &maki_agent::template::env_vars(),
+        &env_vars_in(agent.root.as_deref()),
         &ctx,
         model.supports_tool_examples(),
         false,
@@ -862,6 +875,8 @@ async fn resolve_model(
 ///   `tools` (table[]?) - the definitions the session will get, as returned
 ///     by `maki.agent.tools`. A plugin's hints are dropped when none of its
 ///     tools are in it. Without it, the hints follow the config.
+///   `cwd` (string?) - the directory the session will work in. Match what you
+///     pass to `maki.agent.session()`. Default: the caller's directory.
 /// @return (string?, string?) The assembled prompt string, or `(nil, err)` on failure.
 /// @example
 /// local prompt, err = maki.agent.system_prompt(ctx, {
@@ -892,7 +907,11 @@ async fn system_prompt(lua: Lua, ctx: UserDataRef<LuaCtx>, opts: Table) -> LuaRe
         other => return Ok(err_pair(format!("unknown prompt_id: {other}"))),
     };
 
-    let vars = maki_agent::template::env_vars();
+    let root = match opts.opt("cwd")? {
+        Some(cwd) => Some(try_pair!(run_root(cwd))),
+        None => agent.root.clone(),
+    };
+    let vars = env_vars_in(root.as_deref());
     let instructions_val: LuaValue = opts.get("instructions")?;
     let instructions = match instructions_val {
         LuaValue::Boolean(true) => {
@@ -941,6 +960,8 @@ async fn system_prompt(lua: Lua, ctx: UserDataRef<LuaCtx>, opts: Table) -> LuaRe
 ///   `mcp` (boolean?) - describe tools as if MCP is reachable. Default: `false`.
 ///     Match what you pass to `maki.agent.session()`, or the descriptions
 ///     advertise MCP tools the session cannot call.
+///   `cwd` (string?) - the directory the session will work in, for the
+///     descriptions that name it. Default: the caller's directory.
 /// @return (table?, string?) Array of tool definition tables, or `(nil, err)` on failure.
 /// @example
 /// local defs, err = maki.agent.tools(ctx, {
@@ -968,13 +989,16 @@ async fn tools(
     ctx: LuaEither<UserDataRef<LuaCtx>, Table>,
     opts: Option<Table>,
 ) -> LuaResult<Pair<LuaValue>> {
-    let (agent, opts) = match ctx {
+    let (mut agent, opts) = match ctx {
         LuaEither::Left(ctx) => (
             try_pair!(dispatch_ctx(&ctx, "tools")).clone(),
             required_opts(opts)?,
         ),
         LuaEither::Right(opts) => (try_pair!(seed_ctx(&opts, CancelToken::none())?).1, opts),
     };
+    if let Some(cwd) = opts.opt("cwd")? {
+        agent.set_root(try_pair!(run_root(cwd)));
+    }
     let audience_str: String = opts.get("audience")?;
     let audience = try_pair!(
         ToolAudience::parse_name(&audience_str)
@@ -1284,6 +1308,10 @@ async fn dispatch_child(
 ///   `fast` (boolean?) - use fast mode. Inherits parent setting if omitted.
 ///   `max_turns` (integer?) - model responses one `:prompt()` may take, at
 ///     least 1. Never goes above the parent's limit. Default: that limit.
+///   `cwd` (string?) - an existing directory the session works in. Relative
+///     paths in its tool calls start there, and its file tools cannot write
+///     outside it. A shell command can, unless `/sandbox` is on. Default: the
+///     caller's directory.
 /// @return (Session?, string?) Session handle, or `(nil, err)` on failure.
 /// @example
 /// local tools = maki.agent.tools(ctx, { audience = "general_sub" })
@@ -1313,7 +1341,7 @@ async fn session(
     ctx: LuaEither<UserDataRef<LuaCtx>, Table>,
     opts: Option<Table>,
 ) -> LuaResult<Pair<mlua::AnyUserData>> {
-    let (agent_ctx, opts, owner) = match ctx {
+    let (mut agent_ctx, opts, owner) = match ctx {
         LuaEither::Left(ctx) => (
             try_pair!(dispatch_ctx(&ctx, "session")).clone(),
             required_opts(opts)?,
@@ -1363,6 +1391,9 @@ async fn session(
         )),
         None => None,
     };
+    if let Some(cwd) = opts.opt("cwd")? {
+        agent_ctx.set_root(try_pair!(run_root(cwd)));
+    }
 
     if fork.is_some() && (checkpoint.is_some() || tools_val.is_some() || system.is_some()) {
         return Ok(err_pair(FORK_CONFLICT_ERR));
@@ -1516,7 +1547,7 @@ async fn session(
         None => RequestTools::assembled(definitions, &agent_ctx.config, &model),
     };
     let context = match &fork {
-        Some(origin) => RunContext::forked(origin, tools, &model),
+        Some(origin) => RunContext::forked(origin, tools, &model, agent_ctx.root.as_deref()),
         None => RunContext::fixed(system.unwrap_or_default(), tools),
     };
     let mut history = match fork.as_ref().or(checkpoint.as_ref()) {
@@ -1703,6 +1734,7 @@ async fn session(
                 (BackgroundFor::None, Some(call)) => BackgroundFor::Call(Arc::clone(call)),
                 (inherited, _) => inherited.clone(),
             },
+            root: agent_ctx.root.clone(),
             task_id: Some(Arc::from(cancellation.ui_id.as_str())),
             mailbox: Some(cancellation.mailbox.clone()),
             timeouts: agent_ctx.timeouts,
@@ -5644,6 +5676,7 @@ mod tests {
     #[test_case("fork = id, system = 'be brief'", FORK_CONFLICT_ERR ; "with_system")]
     #[test_case("only = {}", ONLY_WITHOUT_FORK_ERR ; "only_without_fork")]
     #[test_case("max_turns = 0", MAX_TURNS_ERR ; "no_turns")]
+    #[test_case("cwd = '/no/such/dir'", CWD_ERR ; "missing_cwd")]
     #[test_case("fork = gone", NOT_LIVE_ERR ; "not_live")]
     #[test_case("fork = empty", FORK_EMPTY_ERR ; "no_messages")]
     #[test_case("fork = imported", FORK_NO_PROMPT_ERR ; "no_system_prompt_yet")]

@@ -121,12 +121,15 @@ impl PrintWriterCallback for StreamingWriter<'_> {
 
 /// `preamble` holds imports and helpers; it is compiled ahead of `code` as one
 /// script, and tracebacks come back rebased so line 1 is `code` line 1.
+/// `cwd` is what the script sees as its directory, the process's own if `None`.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     code: &str,
     preamble: &str,
     tools: &HashMap<String, ToolFn>,
     resolver: Option<&AsyncResolver>,
     files: Option<&FileFn>,
+    cwd: Option<&Path>,
     limits: ResourceLimits,
     on_output: &mut dyn FnMut(&str),
 ) -> Result<InterpreterResult, InterpreterError> {
@@ -146,6 +149,7 @@ pub fn run(
         tools,
         resolver,
         files,
+        cwd,
         limits,
         &mut PrintWriter::Callback(&mut writer),
     )
@@ -170,6 +174,7 @@ fn execute(
     tools: &HashMap<String, ToolFn>,
     resolver: Option<&AsyncResolver>,
     files: Option<&FileFn>,
+    cwd: Option<&Path>,
     limits: ResourceLimits,
     print_writer: &mut PrintWriter<'_>,
 ) -> Result<Option<Value>, InterpreterError> {
@@ -177,7 +182,7 @@ fn execute(
     let mut host = OsHost {
         files,
         pending: Vec::new(),
-        cwd: sandbox_cwd()?,
+        cwd: sandbox_cwd(cwd)?,
         clock: HostClock {
             spent: Duration::ZERO,
             limit: limits.max_total_sleep,
@@ -595,9 +600,9 @@ impl HostClock {
 }
 
 /// Monty resolves relative paths against its own POSIX cwd, so it gets the
-/// process cwd: `os.getcwd()` is then the real one.
-fn sandbox_cwd() -> Result<String, InterpreterError> {
-    current_dir()
+/// run's: `os.getcwd()` is then the real one.
+fn sandbox_cwd(cwd: Option<&Path>) -> Result<String, InterpreterError> {
+    cwd.map_or_else(current_dir, |cwd| Ok(cwd.to_path_buf()))
         .map(|dir| to_sandbox_cwd(&dir.to_string_lossy(), cfg!(windows)))
         .map_err(|e| InterpreterError::Runtime(format!("cannot resolve cwd: {e}")))
 }
@@ -822,6 +827,7 @@ mod tests {
             tools,
             resolver,
             None,
+            None,
             limits,
             &mut |_| {},
         )
@@ -884,6 +890,7 @@ mod tests {
             &HashMap::from([(PEEK_TOOL.to_owned(), peek)]),
             async_tools.then_some(&resolver),
             Some(&files),
+            None,
             default_limits(),
             &mut |_| {},
         )
@@ -935,6 +942,7 @@ mod tests {
             &empty_tools(),
             None,
             Some(&files),
+            None,
             limits,
             &mut |_| {},
         )
@@ -948,6 +956,7 @@ mod tests {
             code,
             preamble,
             &empty_tools(),
+            None,
             None,
             None,
             default_limits(),
@@ -1217,7 +1226,10 @@ mod tests {
             None,
             default_limits(),
         );
-        assert_eq!(result.unwrap().output, Some(json!(sandbox_cwd().unwrap())));
+        assert_eq!(
+            result.unwrap().output,
+            Some(json!(sandbox_cwd(None).unwrap()))
+        );
     }
 
     #[test_case("[os.path.exists(root + '/a.txt'), os.path.exists(root + '/nope'), os.path.isfile(root + '/sub'), Path(root + '/sub').is_dir()]", json!([true, false, false, true]) ; "predicates")]
@@ -1271,6 +1283,7 @@ mod tests {
             &empty_tools(),
             None,
             Some(&files),
+            None,
             default_limits(),
             &mut |_| {},
         )
@@ -1404,6 +1417,7 @@ mod tests {
             "print('hello')\nprint('world')",
             NO_PREAMBLE,
             &empty_tools(),
+            None,
             None,
             None,
             default_limits(),

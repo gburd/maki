@@ -62,21 +62,25 @@ const SHELL_KEYWORDS: [&str; 15] = [
 ];
 
 fn builtin_rules(cwd: &Path) -> Vec<PermissionRule> {
-    let cwd_glob = format!(
-        "{}/**",
-        maki_storage::paths::canonicalize_clean(cwd).display()
-    );
-    let allow = |tool: &str, scope: &str| PermissionRule {
-        tool: ToolKey::native(tool),
-        scope: Some(scope.into()),
-        effect: Effect::Allow,
-    };
     let mut rules: Vec<PermissionRule> = FILE_WRITE_TOOLS
         .iter()
-        .map(|tool| allow(tool, &cwd_glob))
+        .map(|tool| allow_under(ToolKey::native(tool), cwd))
         .collect();
-    rules.push(allow(TASK_TOOL, "*"));
+    rules.push(PermissionRule {
+        tool: ToolKey::native(TASK_TOOL),
+        scope: Some("*".into()),
+        effect: Effect::Allow,
+    });
     rules
+}
+
+fn allow_under(tool: ToolKey, dir: &Path) -> PermissionRule {
+    let dir = maki_storage::paths::canonicalize_clean(dir);
+    PermissionRule {
+        tool,
+        scope: Some(format!("{}/**", dir.display())),
+        effect: Effect::Allow,
+    }
 }
 
 pub const BOUNDARY_UNVERIFIABLE_PREFIX: &str = "Cannot verify project boundary for";
@@ -571,6 +575,10 @@ impl PermissionManager {
     ///
     /// `deny_scopes` only meet the deny rules. An allow, a prompt or a default is
     /// about the whole line, so they never get that far.
+    ///
+    /// `root` is the run's own directory ([`crate::tools::ToolContext::root`]).
+    /// File writes in it get the same builtin allow as the ones in the cwd.
+    #[allow(clippy::too_many_arguments)]
     fn check_inner(
         &self,
         tool: &ToolKey,
@@ -578,6 +586,7 @@ impl PermissionManager {
         deny_scopes: &[&str],
         force_prompt: bool,
         plan_path: Option<&Path>,
+        root: Option<&Path>,
         session_id: Option<&SessionRef>,
     ) -> PermissionCheck {
         let session = self.session_rules();
@@ -585,6 +594,9 @@ impl PermissionManager {
         let asker = session_id.map(SessionRef::id);
         let plugin = self.plugin_rules.snapshot();
         let plugin_outputs = self.plugin_output_rules(tool, session_id);
+        let root_rule = root
+            .filter(|_| is_file_write(tool))
+            .map(|root| allow_under(tool.clone(), root));
 
         let gate = ApprovalGate::new(tool, plan_path);
 
@@ -634,6 +646,7 @@ impl PermissionManager {
                     self.builtin_rules
                         .iter()
                         .chain(&plugin_outputs)
+                        .chain(&root_rule)
                         .map(|r| (ORIGIN_BUILTIN, r)),
                 )
                 .chain(plugin.iter().map(|r| (ORIGIN_PLUGIN, r)))
@@ -730,7 +743,7 @@ impl PermissionManager {
     }
 
     pub fn check(&self, tool: &ToolKey, scope: &str, plan_path: Option<&Path>) -> PermissionCheck {
-        self.check_in_session(tool, scope, plan_path, None)
+        self.check_in_session(tool, scope, plan_path, None, None)
     }
 
     pub fn check_in_session(
@@ -738,9 +751,10 @@ impl PermissionManager {
         tool: &ToolKey,
         scope: &str,
         plan_path: Option<&Path>,
+        root: Option<&Path>,
         session: Option<&SessionRef>,
     ) -> PermissionCheck {
-        self.check_inner(tool, &[scope], &[], false, plan_path, session)
+        self.check_inner(tool, &[scope], &[], false, plan_path, root, session)
     }
 
     pub fn check_multi(
@@ -750,7 +764,7 @@ impl PermissionManager {
         force_prompt: bool,
         plan_path: Option<&Path>,
     ) -> PermissionCheck {
-        self.check_inner(tool, scopes, &[], force_prompt, plan_path, None)
+        self.check_inner(tool, scopes, &[], force_prompt, plan_path, None, None)
     }
 
     pub fn add_session_rule(&self, rule: PermissionRule) {
@@ -939,7 +953,7 @@ impl PermissionManager {
         deny_scopes: &[&str],
         plan_path: Option<&Path>,
     ) -> PermissionCheck {
-        match self.check_inner(tool, scopes, deny_scopes, true, plan_path, None) {
+        match self.check_inner(tool, scopes, deny_scopes, true, plan_path, None, None) {
             PermissionCheck::Denied(reason) => PermissionCheck::Denied(reason),
             PermissionCheck::Allowed | PermissionCheck::NeedsPrompt { .. } => {
                 PermissionCheck::NeedsPrompt {
@@ -969,13 +983,22 @@ impl PermissionManager {
         request_id: &str,
         cancel: &CancelToken,
         plan_path: Option<&Path>,
+        root: Option<&Path>,
         ask: Option<&str>,
         layers: Option<&dyn PromptLayers>,
     ) -> Result<Option<Arc<str>>, PermissionError> {
         let deny_refs: Vec<&str> = scopes.deny_scopes.iter().map(|s| s.as_str()).collect();
         let check = |tool: &ToolKey, scopes: &[&str], force_prompt: bool| match ask {
             Some(_) => self.check_escalated(tool, scopes, &deny_refs, plan_path),
-            None => self.check_inner(tool, scopes, &deny_refs, force_prompt, plan_path, session),
+            None => self.check_inner(
+                tool,
+                scopes,
+                &deny_refs,
+                force_prompt,
+                plan_path,
+                root,
+                session,
+            ),
         };
         let scope_refs: Vec<&str> = scopes.scopes.iter().map(|s| s.as_str()).collect();
         let tool_string = tool.to_string();
@@ -1469,6 +1492,27 @@ mod tests {
         mgr_with(PermissionsConfig::default(), PathBuf::from("/tmp"))
     }
 
+    const WRITE_TOOL: &str = "write";
+
+    /// The root is outside the project, so without its rule both would prompt.
+    #[test_case(WRITE_TOOL, true,  ALLOWED ; "write_in_the_root")]
+    #[test_case(WRITE_TOOL, false, PROMPTS ; "write_without_a_root")]
+    #[test_case(BASH_TOOL,  true,  PROMPTS ; "root_allows_only_file_writes")]
+    fn a_root_allows_file_writes_in_it(tool: &str, rooted: bool, expected: &str) {
+        let project = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mgr = mgr_with(PermissionsConfig::default(), project.path().to_owned());
+        let target = maki_storage::paths::canonicalize_clean(root.path()).join("new.txt");
+        let check = mgr.check_in_session(
+            &ToolKey::native(tool),
+            target.to_str().unwrap(),
+            None,
+            rooted.then_some(root.path()),
+            None,
+        );
+        assert_eq!(outcome(check), expected);
+    }
+
     #[tokio::test]
     async fn unattended_denies_prompt_without_parking() {
         let (event_tx, events) = unbounded_channel();
@@ -1481,6 +1525,7 @@ mod tests {
                 None,
                 TAGGED_REQUEST_ID,
                 &CancelToken::none(),
+                None,
                 None,
                 None,
                 None,
@@ -1512,6 +1557,7 @@ mod tests {
                 Some(&answers),
                 TAGGED_REQUEST_ID,
                 &CancelToken::none(),
+                None,
                 None,
                 None,
                 None,
@@ -1767,6 +1813,7 @@ mod tests {
             None,
             TAGGED_REQUEST_ID,
             &CancelToken::none(),
+            None,
             None,
             None,
             None,
@@ -2333,6 +2380,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -2610,6 +2658,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         );
         assert!(matches!(check, PermissionCheck::Allowed));
     }
@@ -2634,6 +2683,7 @@ mod tests {
                 None,
                 TAGGED_REQUEST_ID,
                 &CancelToken::none(),
+                None,
                 None,
                 None,
                 None,
@@ -2714,7 +2764,7 @@ mod tests {
         let tool = ToolKey::parse(tool).unwrap();
         let [own, forked, other] = [(); 3].map(|()| SessionRef::generate());
         let check = |mgr: &PermissionManager, session| {
-            outcome(mgr.check_inner(&tool, &[scope], &[], false, None, Some(session)))
+            outcome(mgr.check_inner(&tool, &[scope], &[], false, None, None, Some(session)))
         };
 
         let answer = PermissionAnswer::AllowAlwaysGlobal;
@@ -3273,6 +3323,7 @@ mod tests {
             TAGGED_REQUEST_ID,
             &crate::CancelToken::none(),
             None,
+            None,
             ask,
             Some(&layer),
         )
@@ -3380,6 +3431,7 @@ mod tests {
                 &["for f in x; do rm $f; done"],
                 &["rm $f"],
                 false,
+                None,
                 None,
                 None,
             );

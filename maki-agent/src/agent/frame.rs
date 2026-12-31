@@ -28,7 +28,7 @@ use super::history::{History, HistorySnapshot, facts_told};
 use super::instructions::build_system_prompt;
 use crate::mcp::{McpSession, ToolDeferral};
 use crate::prompt::{PromptId, ResolvedPrompts, Slot, SlotKind};
-use crate::template::{Vars, env_vars};
+use crate::template::{Vars, env_vars_in};
 use crate::tools::{BoxFuture, RequestTools, ToolRegistry};
 
 const UPDATE_OPEN: &str = "<context-update>\nThis changed since the conversation started and replaces what the system prompt says about it.\n\n";
@@ -95,11 +95,16 @@ impl RunContext {
     /// For a fork of a live session. The prompt is the origin's, and it may
     /// state an old date, cwd or model. The facts hold this session's, so the
     /// run tells what differs in an update after the transcript.
-    pub fn forked(origin: &HistorySnapshot, tools: RequestTools, model: &Model) -> Self {
+    pub fn forked(
+        origin: &HistorySnapshot,
+        tools: RequestTools,
+        model: &Model,
+        root: Option<&Path>,
+    ) -> Self {
         let frame = origin.frame.as_deref();
         let system = frame.and_then(StoredFrame::prefix).unwrap_or_default();
         let told = frame.and_then(|frame| facts_told(frame, &origin.messages).prompt);
-        let vars = env_vars();
+        let vars = env_vars_in(root);
         Self {
             facts: told.map(|told| PromptFacts {
                 date: vars.apply("{date}").into_owned(),
@@ -699,6 +704,7 @@ mod tests {
             &snapshot,
             RequestTools::with_callable(base, Vec::new()),
             &native,
+            None,
         );
         for mcp in [None, Some(stub_session(&[]))] {
             let mut fork = History::new(snapshot.messages.to_vec()).with_live_frame(
@@ -733,7 +739,7 @@ mod tests {
         prompt(&mut moved).instructions.clear();
         origin.push(context_update(&stated, &moved, &ResolvedPrompts::default()).unwrap());
 
-        let forked = RunContext::forked(origin.snapshot(), context(tools, "").tools, &native);
+        let forked = RunContext::forked(origin.snapshot(), context(tools, "").tools, &native, None);
         let mut fork = History::new(origin.as_slice().to_vec()).with_frame(origin.frame().cloned());
         assert_eq!(fit_frame(&mut fork, forked.clone(), None, &native), fit);
         assert_eq!(fork.told().unwrap(), moved);

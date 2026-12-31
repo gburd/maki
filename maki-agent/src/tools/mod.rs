@@ -377,6 +377,11 @@ pub struct ToolContext {
     /// See [`crate::AgentParams::background_for`]. Every nested call clones
     /// this context, so batch and code_execution children carry it too.
     pub background_for: BackgroundFor,
+    /// The directory this run is confined to, when it is not the process's
+    /// own. The dispatcher resolves each call's path against it before the
+    /// tool sees the input, and refuses file writes outside it. Subagents
+    /// inherit it.
+    pub root: Option<Arc<Path>>,
     /// `None` in the agent that owns the session ([`MAIN_TASK_ID`]), the
     /// spawning call's `tool_use_id` in a subagent. A subagent shares
     /// `session_id` with its parent on purpose (provider affinity, hooks,
@@ -671,6 +676,7 @@ pub fn interpreter_ctx(
         mode: mode.clone(),
         session_id: None,
         background_for: BackgroundFor::None,
+        root: None,
         task_id: None,
         tool_use_id: None,
         context_size: 0,

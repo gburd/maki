@@ -19,6 +19,7 @@ end
 
 maki.api.register_tool({
   name = "glob",
+  path_field = "path",
   permission = "fs_read",
   kind = "search",
   description = [[Find files by glob pattern.

@@ -9,6 +9,7 @@ require("picker")
 require("stop")
 
 local Runner = require("runner")
+local Worktree = require("worktree")
 -- Steering is for parents that chose background delegation, the rest should
 -- not pay for the tool's definition.
 if Runner.allow_background then
@@ -240,8 +241,20 @@ local function run_task(input, ctx, token)
     return { llm_output = "A new task requires description and prompt.", is_error = true }
   end
   local task_input = previous and previous.record.input or input
-  local prepared, prepare_err = Runner.prepare(task_input, ctx)
+  local tree, tree_err
+  if previous and previous.record.worktree then
+    tree, tree_err = Worktree.reopen(previous.record.worktree)
+  elseif task_input.worktree then
+    tree, tree_err = Worktree.create(ctx:abspath())
+  end
+  if tree_err then
+    return { llm_output = tree_err, is_error = true }
+  end
+  local prepared, prepare_err = Runner.prepare(task_input, ctx, tree and tree.cwd)
   if prepare_err then
+    if tree then
+      Worktree.close(tree, ctx)
+    end
     return { llm_output = prepare_err, is_error = true }
   end
 
@@ -262,9 +275,14 @@ local function run_task(input, ctx, token)
     if prepared.capture then
       prepared.capture.value = previous.record.value
     end
+  elseif tree then
+    prepared.message = prepared.message .. Worktree.brief(tree)
   end
   local sess, sess_err = maki.agent.session(ctx, prepared.options)
   if sess_err then
+    if tree then
+      Worktree.close(tree, ctx)
+    end
     return { llm_output = prepared.error_context .. sess_err, is_error = true }
   end
   local id = sess:id()
@@ -274,7 +292,12 @@ local function run_task(input, ctx, token)
   if saved and not claim(saved, token) then
     saved = nil
   end
-  local record = { owner = ctx:task_id(), input = task_input, value = previous and previous.record.value }
+  local record = {
+    owner = ctx:task_id(),
+    input = task_input,
+    value = previous and previous.record.value,
+    worktree = tree,
+  }
   if saved then
     -- With a repeated id, an old transcript could end up beside the new record.
     forget_saved(saved)
@@ -357,8 +380,14 @@ local function run_task(input, ctx, token)
       end
     end
   end
+  -- After the record is safe, since git can take a while.
+  local kept_note = tree and Worktree.close(tree, ctx)
   if not ok then
-    error(out, 0)
+    error(kept_note and tostring(out) .. "\n" .. kept_note or out, 0)
+  end
+  -- A script or batch gets a structured result bare, so it still parses.
+  if kept_note and (out.is_error or not prepared.capture or ctx:tool_use_id()) then
+    out.llm_output = out.llm_output .. "\n\n" .. kept_note
   end
   -- The card stays on the row until the reply's body replaces it: a good run
   -- shows its result, a failed one the card's last frame above why it failed.

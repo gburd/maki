@@ -19,7 +19,7 @@ use crate::mcp::transport::ToolReply;
 use crate::mcp::{
     McpSession, TOOL_SEARCH_TOOL_NAME, ToolDeferral, UNKNOWN_MCP, internal_tool_name, is_wire_name,
 };
-use crate::permissions::{LayerAnswer, PermissionCheck, PromptLayers};
+use crate::permissions::{LayerAnswer, PermissionCheck, PromptLayers, physical_boundary_check};
 use crate::tools::hook::{
     Authority, ChainCut, HookCall, HookStage, OUTPUT_IS_ERROR, OUTPUT_TEXT, Verdict, bounded,
 };
@@ -38,6 +38,8 @@ use maki_storage::id::SessionRef;
 const DOOM_LOOP_THRESHOLD: usize = 3;
 const DOOM_LOOP_MESSAGE: &str = "You have called this tool with the same (or nearly identical) input 3 times in a row. You are stuck in a loop. Break out and try a different approach.";
 const UNKNOWN_TOOL_PREFIX: &str = "unknown tool";
+pub const OUTSIDE_ROOT_PREFIX: &str =
+    "This agent can only write inside its own directory. Use a path under";
 const INVALID_ARGUMENTS_PREFIX: &str = "invalid tool input: the arguments were not valid JSON";
 /// A frame never drops a tool, so a server that went away, or stopped
 /// publishing one, leaves its names listed. Saying so stops the model from
@@ -904,6 +906,14 @@ async fn run_native_tool(
         .into()
     };
 
+    // Before the parse, so the permission scopes, the write checks and the
+    // handler all see the one path.
+    let rebased = ctx
+        .root
+        .as_deref()
+        .and_then(|root| entry.tool.rebase(input, root));
+    let input = rebased.as_ref().unwrap_or(input);
+
     let invocation = match entry.tool.parse(input) {
         Ok(inv) => inv,
         Err(e) => {
@@ -1127,6 +1137,17 @@ fn mutation_block(ctx: &ToolContext, name: &str, key: &FileKey) -> Option<String
         );
         return Some(crate::tools::PLAN_WRITE_RESTRICTED.into());
     }
+    if let Some(root) = ctx.root.as_deref()
+        && physical_boundary_check(root, key.as_path()) != Some(true)
+    {
+        warn!(
+            tool = %name,
+            target = %key.as_path().display(),
+            root = %root.display(),
+            "blocked write outside the run's directory"
+        );
+        return Some(format!("{OUTSIDE_ROOT_PREFIX} {}", root.display()));
+    }
     ctx.permissions.boundary_block_reason(key.as_path())
 }
 
@@ -1148,9 +1169,13 @@ pub fn silent_mutation_check(ctx: &ToolContext, tool: &str, path: &str) -> Resul
         ));
     }
     let (plan, session) = (ctx.mode.plan_path(), ctx.session_id.as_ref());
-    let check = ctx
-        .permissions
-        .check_in_session(&ToolKey::native(tool), path, plan, session);
+    let check = ctx.permissions.check_in_session(
+        &ToolKey::native(tool),
+        path,
+        plan,
+        ctx.root.as_deref(),
+        session,
+    );
     match check {
         PermissionCheck::Allowed => Ok(()),
         PermissionCheck::Denied(reason) => Err(reason),
@@ -1242,6 +1267,7 @@ async fn gate(
         id,
         &ask_cancel,
         ctx.mode.plan_path(),
+        ctx.root.as_deref(),
         ask,
         layers.as_ref().map(|layers| layers as &dyn PromptLayers),
     );
@@ -2585,6 +2611,58 @@ mod tests {
         assert_eq!(done.output.as_text(), expected);
     }
 
+    const ROOT_LINK: &str = "link";
+
+    /// YOLO would allow all of these, so only the root can be what refuses.
+    #[test_case("root/new.txt",      true  ; "inside")]
+    #[test_case("other/new.txt",     false ; "outside")]
+    #[test_case("root/../other/new", false ; "climbing_out")]
+    #[test_case("root/link/new.txt", false ; "through_a_symlink")]
+    #[tokio::test]
+    async fn yolo_cannot_write_outside_the_root(target: &str, allowed: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, other) = (dir.path().join("root"), dir.path().join("other"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, root.join(ROOT_LINK)).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&other, root.join(ROOT_LINK)).unwrap();
+        let mut ctx = yolo_ctx();
+        ctx.registry = registered(Arc::new(HookMock(None)));
+        ctx.root = Some(Arc::from(root.as_path()));
+
+        let target = dir.path().join(target);
+        let target = target.to_str().unwrap();
+        for origin in [CallOrigin::Model, CallOrigin::Nested] {
+            let done = run(
+                TEST_ID.into(),
+                HOOK_TOOL_NAME,
+                &call_input(target),
+                &ctx,
+                origin,
+            )
+            .await;
+            let text = done.output.as_text();
+            if allowed {
+                assert_eq!(text, ran(target));
+            } else {
+                assert!(text.starts_with(OUTSIDE_ROOT_PREFIX), "{text}");
+            }
+        }
+    }
+
+    /// The user's plan file is the one write plan mode allows, wherever it is.
+    #[tokio::test]
+    async fn the_plan_file_may_be_outside_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = stub_ctx(&planning());
+        ctx.registry = registered(Arc::new(HookMock(None)));
+        ctx.root = Some(Arc::from(root.path()));
+        let done = dispatch(&ctx, HOOK_TOOL_NAME, &call_input(PLAN_PATH)).await;
+        assert_eq!(done.output.as_text(), ran(PLAN_PATH));
+    }
+
     fn planning() -> AgentMode {
         AgentMode::Plan(PathBuf::from(PLAN_PATH))
     }
@@ -3414,6 +3492,7 @@ mod tests {
                 Some(&AsyncMutex::new(answers)),
                 TEST_ID,
                 &CancelToken::none(),
+                None,
                 None,
                 None,
                 None,

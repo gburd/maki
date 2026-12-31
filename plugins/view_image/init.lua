@@ -120,6 +120,7 @@ maki.api.register_tool({
   -- No interpreter audience: the code_execution bridge flattens tool output
   -- to text, so the pixels could never reach the model from there.
   audiences = { "main", "research_sub", "general_sub" },
+  path_field = "path",
   permission = "fs_read",
 
   schema = {

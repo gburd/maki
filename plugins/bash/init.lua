@@ -790,6 +790,7 @@ maki.api.register_tool({
   },
   permission = "run",
   start_annotation = { field = "timeout", kind = "timeout" },
+  path_field = "workdir",
   permission_scopes = function(input)
     local command: string? = input.command
     if not command or command:match("^%s*$") then

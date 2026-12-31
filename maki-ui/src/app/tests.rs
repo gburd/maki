@@ -8512,6 +8512,7 @@ fn allow_always(app: &App, tool: &ToolKey, scope: &str) {
             None,
             None,
             None,
+            None,
         ))
         .unwrap();
 }
@@ -8529,7 +8530,7 @@ fn a_saved_allow_that_left_its_file_can_be_removed(tool: &str, scope: &str, laye
     let is_allowed = |app: &App| {
         let session = SessionRef::from(app.state.session.id);
         let permissions = &app.permissions;
-        let check = permissions.check_in_session(&tool, scope, None, Some(&session));
+        let check = permissions.check_in_session(&tool, scope, None, None, Some(&session));
         matches!(check, PermissionCheck::Allowed)
     };
 

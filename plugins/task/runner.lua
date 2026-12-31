@@ -114,6 +114,11 @@ local schema = {
       type = "integer",
       description = "Stop the subagent after this many model turns. You get its partial output and can resume it. Omit to use your own limit, if any.",
     },
+    {
+      name = "worktree",
+      type = "boolean",
+      description = "Give the subagent its own git worktree and branch, started from the last commit, so parallel edits do not collide. The reply says where its changes are. With `output_schema`, ask for the worktree path and branch in the result.",
+    },
   },
 }
 
@@ -177,7 +182,8 @@ local function bounded_errors(errors)
   return table.concat(out, "\n")
 end
 
-function Runner.prepare(input, ctx)
+-- {cwd} is where the subagent works, nil for the directory of its parent.
+function Runner.prepare(input, ctx, cwd)
   local subagent_type = input.subagent_type or "research"
   if subagent_type ~= "research" and subagent_type ~= "general" then
     return nil, "unknown subagent type: " .. subagent_type
@@ -214,6 +220,7 @@ function Runner.prepare(input, ctx)
     audience = audience,
     spec = model.spec,
     mcp = true,
+    cwd = cwd,
   })
   if tools_err then
     return nil, tools_err
@@ -223,6 +230,7 @@ function Runner.prepare(input, ctx)
     prompt_id = prompt_id,
     instructions = true,
     tools = tool_defs,
+    cwd = cwd,
   })
   if system_err then
     return nil, system_err
@@ -259,6 +267,7 @@ function Runner.prepare(input, ctx)
       name = input.description,
       thinking = input.thinking,
       max_turns = input.max_turns,
+      cwd = cwd,
     },
     message = input.prompt .. (validator and STRUCTURED_OUTPUT_PROMPT_SUFFIX or ""),
     message_suffix = validator and STRUCTURED_OUTPUT_PROMPT_SUFFIX or "",

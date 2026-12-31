@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::env;
+use std::path::Path;
 
 use jiff::ZonedDateTime;
 
@@ -11,9 +12,15 @@ const ENVIRONMENT: &str =
 /// `{environment}` goes first, so the placeholders it brings in are filled by
 /// the vars after it.
 pub fn env_vars() -> Vars {
-    let cwd = env::current_dir()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| ".".into());
+    env_vars_in(None)
+}
+
+/// [`env_vars`] for a run that works in `root` instead of the process cwd.
+pub fn env_vars_in(root: Option<&Path>) -> Vars {
+    let cwd = root
+        .map(Path::to_path_buf)
+        .or_else(|| env::current_dir().ok())
+        .map_or_else(|| ".".into(), |p| p.to_string_lossy().into_owned());
     let date = ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     Vars::new()
         .set("{environment}", ENVIRONMENT)
@@ -82,6 +89,12 @@ mod tests {
         let vars = env_vars();
         let result = vars.apply("{date}");
         assert_ne!(result.as_ref(), "{date}");
+    }
+
+    #[test]
+    fn a_root_replaces_the_process_cwd() {
+        let vars = env_vars_in(Some(Path::new("/work/tree")));
+        assert_eq!(vars.apply("{cwd}"), "/work/tree");
     }
 
     #[test]

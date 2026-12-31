@@ -165,6 +165,57 @@ fn builtins_host_with(config: &PluginsConfig) -> (Arc<ToolRegistry>, PluginHost)
     (reg, host)
 }
 
+const REBASE_ROOT: &str = "/work/tree";
+
+#[test_case::test_case("read", json!({"path": "a.rs", "offset": 1, "limit": 0}), "path", Some("/work/tree/a.rs") ; "relative")]
+#[test_case::test_case("read", json!({"file_path": "a.rs", "offset": 1, "limit": 0}), "path", Some("/work/tree/a.rs") ; "aliased")]
+#[test_case::test_case("write", json!({"path": "a.rs", "content": ""}), "path", Some("/work/tree/a.rs") ; "mutable_path_is_the_default")]
+#[test_case::test_case("read", json!({"path": "/etc/hosts", "offset": 1, "limit": 0}), "path", Some("/etc/hosts") ; "absolute")]
+#[test_case::test_case("read", json!({"path": "~/a.rs", "offset": 1, "limit": 0}), "path", None ; "home")]
+#[test_case::test_case("glob", json!({"pattern": "*"}), "path", Some("/work/tree") ; "left_out")]
+#[test_case::test_case("bash", json!({"command": "ls"}), "workdir", Some("/work/tree") ; "bash_left_out")]
+#[cfg(unix)]
+fn a_tool_path_is_rebased_on_the_root(
+    tool: &str,
+    input: Value,
+    field: &str,
+    expected: Option<&str>,
+) {
+    let (reg, _host) = builtins_host();
+    let tool = &reg.get(tool).unwrap().tool;
+    let rebased = tool.rebase(&input, Path::new(REBASE_ROOT));
+    assert_eq!(
+        rebased.map(|input| input[field].clone()),
+        expected.map(Value::from)
+    );
+}
+
+/// Through dispatch, with a root that is not the process cwd.
+#[test_case::test_case("bash", json!({"command": "cd sub && cat a.txt"}) ; "bash_with_a_leading_cd")]
+#[test_case::test_case("code_execution", json!({"code": "print(await read(path='sub/a.txt', offset=1, limit=0))"}) ; "nested_call")]
+#[test_case::test_case("code_execution", json!({"code": "print(open('sub/a.txt').read())"}) ; "script_open")]
+#[test_case::test_case("code_execution", json!({"code": "import os\nos.mkdir('made')\nprint(open(os.getcwd() + '/sub/a.txt').read())\nprint(os.listdir('.'))"}) ; "script_cwd")]
+#[cfg(unix)]
+fn a_rooted_call_works_in_its_root(tool: &str, input: Value) {
+    const TEXT: &str = "text in the root";
+    let (reg, _host) = builtins_host();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sub")).unwrap();
+    std::fs::write(root.path().join("sub/a.txt"), TEXT).unwrap();
+    let mut ctx = stub_ctx(&AgentMode::Build);
+    ctx.registry = Arc::clone(&reg);
+    ctx.root = Some(Arc::from(root.path()));
+    let done = runtime().block_on(tool_dispatch::run(
+        "rooted".into(),
+        tool,
+        &input,
+        &ctx,
+        CallOrigin::Model,
+    ));
+    let text = done.output.as_text();
+    assert!(!done.is_error && text.contains(TEXT), "{text}");
+}
+
 /// What the model reads with every built-in plugin's hints filled in. The
 /// bare templates are pinned in `maki-agent/src/prompts/tests`, which also
 /// covers the plan prompt, since no plugin hints into it.

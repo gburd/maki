@@ -298,6 +298,11 @@ pub trait Tool: Send + Sync + 'static {
     fn reach(&self) -> Option<ToolReach> {
         None
     }
+    /// `input` with the path it names resolved against `root`, for a run with
+    /// its own [`ToolContext::root`]. `None` leaves the input as it came.
+    fn rebase(&self, _input: &Value, _root: &Path) -> Option<Value> {
+        None
+    }
     fn parse(&self, input: &Value) -> Result<Box<dyn ToolInvocation>, ParseError>;
 }
 

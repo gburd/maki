@@ -133,6 +133,8 @@ pub struct AgentParams {
     /// chat plans, see [`crate::AgentSeed::background_write_block`]. Subagents
     /// inherit it, or a monitor could get around the block by starting one.
     pub background_for: BackgroundFor,
+    /// See [`ToolContext::root`].
+    pub root: Option<Arc<Path>>,
     pub task_id: Option<Arc<str>>,
     pub mailbox: Option<SessionMailbox>,
     pub timeouts: maki_providers::Timeouts,
@@ -196,6 +198,7 @@ pub struct Agent<'h> {
     opts: RequestOptions,
     session_id: Option<SessionRef>,
     background_for: BackgroundFor,
+    root: Option<Arc<Path>>,
     /// The task whose tool call opened this run: `Some` only for a task
     /// child, whose hooks see it as `ctx.task_id`.
     task_id: Option<Arc<str>>,
@@ -251,6 +254,7 @@ impl<'h> Agent<'h> {
             opts: RequestOptions::default(),
             session_id: params.session_id,
             background_for: params.background_for,
+            root: params.root,
             task_id: params.task_id,
             mailbox: params.mailbox,
             file_access: params.file_access,
@@ -1233,6 +1237,7 @@ impl<'h> Agent<'h> {
             mode: self.mode.clone(),
             session_id: self.session_id.clone(),
             background_for: self.background_for.clone(),
+            root: self.root.clone(),
             task_id: self.task_id.clone(),
             context_size: self.gauge.size(),
             tool_use_id: None,
@@ -1519,6 +1524,7 @@ pub(crate) mod testing {
             )),
             session_id: None,
             background_for: BackgroundFor::None,
+            root: None,
             task_id: None,
             mailbox: None,
             timeouts: maki_providers::Timeouts::default(),

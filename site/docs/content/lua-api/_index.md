@@ -529,6 +529,7 @@ as in `start` and restore, it returns `(nil, err)`.
   - `permission_scopes` (`string|function`) Field name in schema (string) or `function(input)` returning a list of path scopes that need write permission. Declaring it is what puts the tool in front of the permission prompt, and it requires `permission`.
   - `permission` (`string|table`) The capability the tool reaches: "fs_read", "fs_write", "net", "run", or "env". Your plugin must hold it, and so must any plugin that pre-approves the tool, hooks it, or hands it to a session. Without `permission_scopes` the tool never prompts, the right declaration for read-only tools. Pass `{}` when the handler calls no guarded `maki` function and no other tool. Such a tool needs no grant and is free to hand to a session. It cannot have `permission_scopes` or `mutable_path`, and older maki versions refuse it, so set `min_maki_version`. Leaving `permission` out costs those plugins every permission except `agent` and `input`.
   - `mutable_path` (`string`) Schema field name (type: string) for the primary path the tool writes. Required with `permission = "fs_write"`. Declaring it is what gets the tool, from the dispatcher and never from the handler: serialization of concurrent calls on that file, the stale-read rejection, the plan-mode block, and the permission boundary check.
+  - `path_field` (`string`) Schema field name (type: string) for the file or directory the tool works on. An agent with its own directory has a relative path there resolved against it, and an optional path left out becomes that directory. Default: `mutable_path`.
   - `start_annotation` (`string|table`) Schema field used to annotate the start header with a count (string) or timeout (`{ field, kind="timeout" }`).
   - `needs_background` (`boolean`) Offer the tool only to a model that can move a call to the background itself: the main agent of a session where background tasks are on. Default: false. A schema property can set the same key to hide just that (optional) parameter. The choice is made when the session's tool list is built, and a call that names a hidden parameter still validates.
 
@@ -1569,6 +1570,8 @@ prompt for a subagent session.
   - `tools` (`table[]?`) the definitions the session will get, as returned
     by `maki.agent.tools`. A plugin's hints are dropped when none of its
     tools are in it. Without it, the hints follow the config.
+  - `cwd` (`string?`) the directory the session will work in. Match what you
+    pass to `maki.agent.session()`. Default: the caller's directory.
 
 **Returns:** (`string?`, `string?`) The assembled prompt string, or `(nil, err)` on failure.
 
@@ -1619,6 +1622,8 @@ background session of that chat would have.
   - `mcp` (`boolean?`) describe tools as if MCP is reachable. Default: `false`.
     Match what you pass to `maki.agent.session()`, or the descriptions
     advertise MCP tools the session cannot call.
+  - `cwd` (`string?`) the directory the session will work in, for the
+    descriptions that name it. Default: the caller's directory.
 
 **Returns:** (`table?`, `string?`) Array of tool definition tables, or `(nil, err)` on failure.
 
@@ -1860,6 +1865,10 @@ the fork can run. A fork of a chat in plan mode is in plan mode too.
   - `fast` (`boolean?`) use fast mode. Inherits parent setting if omitted.
   - `max_turns` (`integer?`) model responses one `:prompt()` may take, at
     least 1. Never goes above the parent's limit. Default: that limit.
+  - `cwd` (`string?`) an existing directory the session works in. Relative
+    paths in its tool calls start there, and its file tools cannot write
+    outside it. A shell command can, unless `/sandbox` is on. Default: the
+    caller's directory.
 
 **Returns:** ([`Session?`](#maki-agent-Session), `string?`) Session handle, or `(nil, err)` on failure.
 
@@ -4141,6 +4150,9 @@ Requires the `run` [plugin permission](#plugin-permissions).
 
   Optional fields:
 
+  - `cwd` (`string?`) directory the script runs in, for `os.getcwd()` and
+    relative paths. The `files` callbacks still get a relative path as the
+    script wrote it. Default: the directory maki runs in.
   - `preamble` (`string?`) Python source (imports, helpers) compiled ahead of
     {code}. Tracebacks are rebased so line 1 is {code} line 1.
   - `tools` (`table?`) map of `name -> function` for tools the sandbox may call.

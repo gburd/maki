@@ -10,6 +10,7 @@ use std::fs;
 use std::future::pending;
 use std::iter;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -35,6 +36,7 @@ use maki_providers::{
 use maki_storage::id::{MakiId, SessionRef};
 use maki_storage::paths::{session_data_dir, state_dir};
 use serde_json::{Deserializer, Value, json};
+use tempfile::TempDir;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 const TASK_PLUGIN: &str = "task";
@@ -103,6 +105,13 @@ const CANCELLED_ERR: &str = "cancelled";
 const TURNS_RESUME_LEAD: &str = "To let it continue, call task with ";
 /// Mirrors `Runner.OUT_OF_TURNS`.
 const OUT_OF_TURNS: &str = "sub-agent ran out of turns (max_turns)";
+const WORKTREE_NOTE: &str = "[The subagent worked in the git worktree ";
+const WORKTREE_ERROR: &str = "could not create a worktree: ";
+const WRITE_PLUGIN: &str = "write";
+const WRITE_PLUGIN_SRC: &str = include_str!("../../plugins/write/init.lua");
+const WRITTEN_FILE: &str = "made.txt";
+const COMMITTED_FILE: &str = "kept.txt";
+const SUBDIR: &str = "sub";
 const SESSION_OPEN_ERR: &str = "session admission failed";
 const SAVE_ERR: &str = "disk full";
 const ASSIGNED_TIER: &str = "weak";
@@ -2030,4 +2039,254 @@ fn a_finished_task_shows_its_verdict_once(turns: Vec<Turn>, card_kept: bool, ver
     if card_kept {
         assert_eq!(body.starts_with(&shown.join("\n")), failed, "{body}");
     }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn repo() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "--quiet"]);
+    git(
+        dir.path(),
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    );
+    dir
+}
+
+fn worktrees(repo: &Path) -> usize {
+    git(repo, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter(|line| line.starts_with("worktree "))
+        .count()
+}
+
+fn load_worktree_host() -> (Arc<ToolRegistry>, PluginHost) {
+    let (reg, host) = load_live_host();
+    load_source_as_bundled(
+        &host,
+        WRITE_PLUGIN,
+        WRITE_PLUGIN_SRC,
+        BundledLoad::default(),
+    )
+    .unwrap();
+    (reg, host)
+}
+
+fn run_in_repo(
+    reg: &Arc<ToolRegistry>,
+    chat: &Chat,
+    repo: &Path,
+    call_id: &str,
+    input: Value,
+    turns: Vec<Turn>,
+) -> (String, bool) {
+    let (_trigger, run) = CancelToken::new();
+    let (mut ctx, _events) = call_ctx(reg, chat.id, &run, call_id);
+    ctx.root = Some(Arc::from(repo));
+    ctx.provider = scripted(turns);
+    done_text(&exec(reg, TASK_TOOL, input, &ctx))
+}
+
+fn worktree_input() -> Value {
+    let mut input = task_input(LIVE_NAME, None);
+    input["subagent_type"] = json!("general");
+    input["worktree"] = json!(true);
+    input
+}
+
+fn write_call(path: &str) -> Turn {
+    Turn::Call(ContentBlock::tool_use(
+        SUB_CALL_ID,
+        WRITE_PLUGIN,
+        json!({ "path": path, "content": PEEK_RESULT }),
+    ))
+}
+
+fn noted_worktree(reply: &str) -> PathBuf {
+    let (_, rest) = reply.split_once(WORKTREE_NOTE).expect(reply);
+    PathBuf::from(rest.split_once(", on branch").expect(reply).0)
+}
+
+#[test]
+fn an_unchanged_worktree_goes_away_and_comes_back_on_resume() {
+    let (reg, _host) = load_worktree_host();
+    let (chat, repo) = (Chat::live(), repo());
+    let (reply, failed) = run_in_repo(
+        &reg,
+        &chat,
+        repo.path(),
+        FIRST_CALL_ID,
+        worktree_input(),
+        vec![Turn::Answer(LIVE_ANSWER)],
+    );
+    assert!(!failed && !reply.contains(WORKTREE_NOTE), "{reply}");
+    assert_eq!(worktrees(repo.path()), 1);
+    assert_eq!(git(repo.path(), &["branch", "--list", "maki/*"]), "");
+
+    let (reply, failed) = run_in_repo(
+        &reg,
+        &chat,
+        repo.path(),
+        SECOND_CALL_ID,
+        resume_input(FIRST_CALL_ID),
+        vec![write_call(WRITTEN_FILE), Turn::Answer(LIVE_ANSWER)],
+    );
+    assert!(!failed, "{reply}");
+    let tree = noted_worktree(&reply);
+    assert!(tree.join(WRITTEN_FILE).is_file());
+    assert!(!repo.path().join(WRITTEN_FILE).exists());
+    git(
+        repo.path(),
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+}
+
+#[test]
+fn a_changed_worktree_stays_and_a_resume_works_in_it_again() {
+    let (reg, _host) = load_worktree_host();
+    let (chat, repo) = (Chat::live(), repo());
+    let (reply, _) = run_in_repo(
+        &reg,
+        &chat,
+        repo.path(),
+        FIRST_CALL_ID,
+        worktree_input(),
+        vec![write_call(WRITTEN_FILE), Turn::Answer(LIVE_ANSWER)],
+    );
+    let tree = noted_worktree(&reply);
+    assert!(tree.join(WRITTEN_FILE).is_file(), "{reply}");
+
+    let (reply, _) = run_in_repo(
+        &reg,
+        &chat,
+        repo.path(),
+        SECOND_CALL_ID,
+        resume_input(FIRST_CALL_ID),
+        vec![Turn::Answer(LIVE_ANSWER)],
+    );
+    assert_eq!(noted_worktree(&reply), tree);
+    assert_eq!(worktrees(repo.path()), 2);
+    git(
+        repo.path(),
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+}
+
+/// A script parses the result, so nothing may follow the JSON.
+#[test_case::test_case(true ; "from_a_script")]
+#[test_case::test_case(false ; "from_the_model")]
+fn a_structured_result_from_a_worktree(scripted_call: bool) {
+    let (reg, _host) = load_worktree_host();
+    let (chat, repo) = (Chat::live(), repo());
+    let (_trigger, run) = CancelToken::new();
+    let (mut ctx, _events) = call_ctx(&reg, chat.id, &run, FIRST_CALL_ID);
+    ctx.root = Some(Arc::from(repo.path()));
+    if scripted_call {
+        ctx.tool_use_id = None;
+    }
+    let answer: Value = serde_json::from_str(STRUCTURED_ANSWER).unwrap();
+    ctx.provider = scripted(vec![
+        write_call(WRITTEN_FILE),
+        Turn::Call(ContentBlock::tool_use(
+            NEXT_SUB_CALL_ID,
+            STRUCTURED_OUTPUT_TOOL,
+            answer,
+        )),
+        Turn::Answer(LIVE_ANSWER),
+    ]);
+    let mut input = worktree_input();
+    input["output_schema"] = answer_schema();
+
+    let (reply, failed) = done_text(&exec(&reg, TASK_TOOL, input, &ctx));
+    assert!(!failed, "{reply}");
+    assert_eq!(worktrees(repo.path()), 2);
+    assert_eq!(reply == STRUCTURED_ANSWER, scripted_call, "{reply}");
+    assert_eq!(reply.contains(WORKTREE_NOTE), !scripted_call, "{reply}");
+}
+
+#[test]
+fn a_failed_task_keeps_its_changed_worktree() {
+    let (reg, _host) = load_worktree_host();
+    let (chat, repo) = (Chat::live(), repo());
+    let (reply, failed) = run_in_repo(
+        &reg,
+        &chat,
+        repo.path(),
+        FIRST_CALL_ID,
+        worktree_input(),
+        vec![write_call(WRITTEN_FILE), Turn::Fault(FAULT_MSG)],
+    );
+    assert!(failed, "{reply}");
+    assert!(noted_worktree(&reply).join(WRITTEN_FILE).is_file());
+}
+
+#[test]
+fn a_worktree_from_a_subdirectory_works_in_the_same_one() {
+    let (reg, _host) = load_worktree_host();
+    let (chat, repo) = (Chat::live(), repo());
+    let sub = repo.path().join(SUBDIR);
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join(COMMITTED_FILE), PEEK_RESULT).unwrap();
+    git(repo.path(), &["add", SUBDIR]);
+    git(repo.path(), &["commit", "--quiet", "-m", "second"]);
+
+    let (reply, _) = run_in_repo(
+        &reg,
+        &chat,
+        &sub,
+        FIRST_CALL_ID,
+        worktree_input(),
+        vec![write_call(WRITTEN_FILE), Turn::Answer(LIVE_ANSWER)],
+    );
+    assert!(
+        noted_worktree(&reply)
+            .join(SUBDIR)
+            .join(WRITTEN_FILE)
+            .is_file()
+    );
+}
+
+/// The stub context allows every tool.
+#[test]
+fn a_worktree_subagent_cannot_write_to_the_main_checkout() {
+    let (reg, _host) = load_worktree_host();
+    let (chat, repo) = (Chat::live(), repo());
+    let target = repo.path().join(WRITTEN_FILE);
+    let (reply, failed) = run_in_repo(
+        &reg,
+        &chat,
+        repo.path(),
+        FIRST_CALL_ID,
+        worktree_input(),
+        vec![
+            write_call(target.to_str().unwrap()),
+            Turn::Answer(LIVE_ANSWER),
+        ],
+    );
+    assert!(!failed && !reply.contains(WORKTREE_NOTE), "{reply}");
+    assert!(!target.exists());
+}
+
+#[test]
+fn a_worktree_needs_a_git_repository() {
+    let (reg, _host) = load_worktree_host();
+    let (chat, dir) = (Chat::live(), TempDir::new().unwrap());
+    let (reply, failed) = run_in_repo(
+        &reg,
+        &chat,
+        dir.path(),
+        FIRST_CALL_ID,
+        worktree_input(),
+        Vec::new(),
+    );
+    assert!(failed && reply.starts_with(WORKTREE_ERROR), "{reply}");
 }

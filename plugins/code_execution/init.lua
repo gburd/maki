@@ -364,7 +364,11 @@ local function file_access(tools, schemas, ctx)
       if err then
         return nil, err
       end
-      return maki.fs.read(maki.fs.abspath(path))
+      local target, path_err = ctx:abspath(path)
+      if not target then
+        return nil, path_err
+      end
+      return maki.fs.read(target)
     end
   end
   if tools.write then
@@ -380,7 +384,11 @@ local function file_access(tools, schemas, ctx)
       if err then
         return nil, err .. MKDIR_BASH_HINT
       end
-      return maki.fs.mkdir(path, { parents = parents })
+      local target, path_err = ctx:abspath(path)
+      if not target then
+        return nil, path_err
+      end
+      return maki.fs.mkdir(target, { parents = parents })
     end
   end
   if tools.list then
@@ -460,6 +468,7 @@ local function handler(input, ctx)
   local result, err = maki.interpreter.run(input.code, {
     timeout = timeout,
     max_memory_mb = opts.max_memory_mb,
+    cwd = ctx:abspath(),
     preamble = PREAMBLE,
     on_output = show,
     tools = tools,

@@ -221,4 +221,18 @@ Ask the model to continue a subagent that failed or was interrupted, or to give 
 
 Before you quit or run `/reload` during a blocking task, press `Esc`. Otherwise the id does not reach the chat, and the model cannot find it later.
 
+### Give a subagent its own worktree
+
+Two subagents that edit the same checkout get in each other's way. Ask the model to give a subagent its own worktree, and Maki creates a git worktree for it on a new `maki/<id>` branch. The [`task`](/docs/tools/#task) tool has a `worktree` option for this.
+
+The worktree starts from your last commit. Uncommitted changes and files git ignores, such as `node_modules` or `.env`, are not in it.
+
+When the subagent is done, Maki removes the worktree and its branch if nothing changed. Files git ignores do not count as a change and are removed with it. Otherwise both stay, and the reply tells the model where they are, so it can review and merge the work.
+
+- Maki never cleans up a worktree that has changes. They are in the `worktrees` folder of the state directory, and `git worktree list` shows them. Remove one with `git worktree remove <path>`.
+- File tools cannot write outside the worktree, even in YOLO mode. Reading is not limited.
+- `bash` starts in the worktree, but a command can still write elsewhere through an absolute path.
+- Worktrees do not work while `/sandbox` is on. The sandbox stops git from writing to the main repository, so the task fails with an error.
+- Resuming the subagent brings it back to the same worktree.
+
 Related: [Token Economy](/docs/token-economy/) for why Maki keeps context small, [Configuration](/docs/configuration/) for every setting.

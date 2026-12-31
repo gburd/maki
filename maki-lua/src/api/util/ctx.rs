@@ -1,5 +1,5 @@
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use mlua::{
 use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 
+use crate::api::fs::{expand_tilde, make_absolute};
 use crate::api::tool::{LuaOutputFormat, ToolCallReply, extract_format};
 use crate::api::ui::buf::BufHandle;
 use crate::api::util::convert::{TableExt, json_to_lua};
@@ -151,6 +152,10 @@ impl Deref for AgentContext {
 }
 
 impl AgentContext {
+    pub(crate) fn set_root(&mut self, root: Arc<Path>) {
+        self.0.root = Some(root);
+    }
+
     /// Drops `tool_use_id` so an inner tool never emits UI events under the
     /// outer call's id, and `live_sink` so a grandchild never streams into
     /// a sink meant for its parent.
@@ -595,6 +600,18 @@ impl UserData for LuaCtx {
             },
         );
 
+        methods.add_method("abspath", |_, this, path: Option<String>| {
+            let Some(agent) = this.agent() else {
+                return Ok(this.cap_err_pair("abspath"));
+            };
+            let path = in_root(agent, path.unwrap_or_else(|| ".".into()));
+            Ok(pair(
+                make_absolute(&path)
+                    .map(|path| path.components().collect::<PathBuf>())
+                    .map(|path| path.to_string_lossy().into_owned()),
+            ))
+        });
+
         // The matching check before a write is not exposed: the dispatcher
         // runs it under the file lock for every tool declaring `mutable_path`,
         // and a handler-side copy would race its own sibling.
@@ -606,6 +623,7 @@ impl UserData for LuaCtx {
                 return Ok(this.cap_err_pair("record_read"));
             };
             let file_access = Arc::clone(&agent.file_access);
+            let path = in_root(agent, path);
             spawn_blocking(move || file_access.record_read(&FileKey::new(Path::new(&path))))
                 .await
                 .map_err(mlua::Error::external)?;
@@ -619,6 +637,7 @@ impl UserData for LuaCtx {
             let Some(agent) = this.agent() else {
                 return Ok(this.cap_err_pair("can_write"));
             };
+            let path = in_root(agent, path);
             Ok(pair(
                 silent_mutation_check(agent, WRITE_TOOL, &path).map(|()| true),
             ))
@@ -633,8 +652,12 @@ impl UserData for LuaCtx {
                 let loaded = agent.loaded_instructions.clone();
                 let call = agent.call_instructions.clone();
                 let files = Arc::clone(&agent.instruction_files);
+                let root = agent.root.clone();
                 let blocks = spawn_blocking(move || {
-                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let cwd = root.map_or_else(
+                        || std::env::current_dir().unwrap_or_default(),
+                        |root| root.to_path_buf(),
+                    );
                     let abs = cwd.join(dir_path);
                     maki_agent::find_subdirectory_instructions(&abs, &cwd, &loaded, &files)
                 })
@@ -668,6 +691,18 @@ impl UserData for LuaCtx {
             let _ = tx.send(ToolCallReply::from_lua_value(lua, &val));
             Ok((Some(true), None))
         });
+    }
+}
+
+/// `path` against the run's own directory. Without one it stays as written,
+/// because permission rules match the spelling.
+fn in_root(agent: &ToolContext, path: String) -> String {
+    match &agent.root {
+        Some(root) => root
+            .join(expand_tilde(&path))
+            .to_string_lossy()
+            .into_owned(),
+        None => path,
     }
 }
 

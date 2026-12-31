@@ -4,6 +4,7 @@
 //! the blocked thread unwind instead of leaking.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::future::join_all;
@@ -104,6 +105,9 @@ async fn call_lua_tool(lua: Lua, f: Option<Function>, pc: &PendingCall) -> Resul
 ///   `on_output` (function) - called with each stdout line (string) as it is
 ///     produced. Must not yield.
 /// Optional fields:
+///   `cwd` (string?) - directory the script runs in, for `os.getcwd()` and
+///     relative paths. The `files` callbacks still get a relative path as the
+///     script wrote it. Default: the directory maki runs in.
 ///   `preamble` (string?) - Python source (imports, helpers) compiled ahead of
 ///     {code}. Tracebacks are rebased so line 1 is {code} line 1.
 ///   `tools` (table?) - map of `name -> function` for tools the sandbox may call.
@@ -148,6 +152,7 @@ async fn interpreter_run(
     let max_memory_mb: usize = required(&opts, INTERPRETER_RUN, "max_memory_mb")?;
     let on_output: Function = required(&opts, INTERPRETER_RUN, "on_output")?;
     let preamble: String = opts.opt::<String>("preamble")?.unwrap_or_default();
+    let cwd: Option<PathBuf> = opts.opt::<String>("cwd")?.map(PathBuf::from);
     let tools_tbl: Option<Table> = opts.opt("tools")?;
     let files_tbl: Option<Table> = opts.opt("files")?;
     let file_fn = |name: &str| -> LuaResult<Option<Function>> { files_tbl.as_ref().opt(name) };
@@ -220,6 +225,7 @@ async fn interpreter_run(
             &tools,
             Some(&resolver),
             Some(&files),
+            cwd.as_deref(),
             limits,
             &mut |chunk| {
                 flushed += chunk.len();
